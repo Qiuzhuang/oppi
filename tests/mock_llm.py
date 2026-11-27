@@ -1,4 +1,4 @@
-"""Scripted OpenAI Chat Completions server for driving pi/oppy deterministically.
+"""Scripted OpenAI Chat Completions server for driving pi/oppi deterministically.
 
 usage: python mock_llm.py PORT SCRIPT.json RECORD_DIR
 

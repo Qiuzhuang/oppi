@@ -1,4 +1,4 @@
-"""Run the same scripted tool calls through pi and oppy (Docker, Linux) and compare what the model sees.
+"""Run the same scripted tool calls through pi and oppi (Docker, Linux) and compare what the model sees.
 
 usage: python tests/scenarios.py [scenario ...]
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "out"
-IMAGE = "oppy-test"
+IMAGE = "oppi-test"
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="
 
@@ -41,10 +41,10 @@ SCENARIOS = {
                {"tool_calls": [bash("curl -s -o /dev/null -w '%{http_code}' localhost:8001; echo")]},
                {"content": "done"}],
         post="curl -s -o /dev/null -w 'after-exit:%{http_code}' localhost:8001 || echo after-exit:DEAD"),
-    # no timeout given: oppy stops it at its default (OPPY_BASH_TIMEOUT=5 here), pi waits until the run is killed
+    # no timeout given: oppi stops it at its default (OPPI_BASH_TIMEOUT=5 here), pi waits until the run is killed
     "hang_no_timeout": dict(
         turns=[{"tool_calls": [bash("echo begin; sleep 400")]}, {"content": "done"}],
-        env={"OPPY_BASH_TIMEOUT": "5"}, run_timeout=25),
+        env={"OPPI_BASH_TIMEOUT": "5"}, run_timeout=25),
     # long output: an error near the start and one at the end
     "long_output": dict(
         turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
@@ -105,11 +105,11 @@ def run(name, harness, sc):
                                                  "compat": {"supportsDeveloperRole": False}}]}}}
     (out / "agent").mkdir()
     (out / "agent" / "models.json").write_text(json.dumps(models))
-    ext = "-e /oppy/extension/oppy.ts " if harness == "oppy" else ""
+    ext = "-e /oppi/extension/oppi.ts " if harness == "oppi" else ""
     env = " ".join(f"{k}={v}" for k, v in sc.get("env", {}).items())
     task = sc.get("task", "Do the task.")
     # As Harbor runs them: Pi's adapter puts the task text in the shell command (bash -c "... pi ... '<task>'");
-    # oppy_harbor passes it in an environment variable, so no shell's command line holds it.
+    # oppi_harbor passes it in an environment variable, so no shell's command line holds it.
     task_arg = shlex.quote(task) if harness == "pi" else '"$TASK"'
     script = (
         f"{sc.get('setup', 'true')}; "
@@ -118,11 +118,11 @@ def run(name, harness, sc):
         f"echo \"pi_exit=$? seconds=$(echo \"$(date +%s.%N) - $start\" | bc 2>/dev/null || python3 -c \"print(round($(date +%s.%N)-$start,1))\")\" > /out/status; "
         f"({sc.get('post', 'true')}) > /out/post.txt 2>&1"
     )
-    # the task goes in through the environment, as oppy_harbor passes it, so no wrapper shell's command line holds it
-    name_ = f"oppy-sc-{port}"
+    # the task goes in through the environment, as oppi_harbor passes it, so no wrapper shell's command line holds it
+    name_ = f"oppi-sc-{port}"
     killer = subprocess.Popen(["bash", "-c", f"sleep {sc.get('run_timeout', 60)}; docker kill {name_} >/dev/null 2>&1"])
     subprocess.run(["docker", "run", "--rm", "--init", "--name", name_, "--add-host=host.docker.internal:host-gateway", "-e", f"TASK={task}",
-                    "-v", f"{ROOT}:/oppy:ro", "-v", f"{out}:/out", "-v", f"{out / 'agent'}:/agent",
+                    "-v", f"{ROOT}:/oppi:ro", "-v", f"{out}:/out", "-v", f"{out / 'agent'}:/agent",
                     IMAGE, "bash", "-c", script], capture_output=True, text=True, timeout=sc.get("run_timeout", 60) + 60)
     mock.terminate()
     killer.kill()
@@ -148,7 +148,7 @@ def main():
     names = sys.argv[1:] or list(SCENARIOS)
     for name in names:
         print(f"\n===== {name}")
-        for harness in ("pi", "oppy"):
+        for harness in ("pi", "oppi"):
             r = run(name, harness, SCENARIOS[name])
             print(f"--- {harness}: {r['status']} requests={r['n_requests']} post={r['post']!r}")
             for i, t in enumerate(r["tool_results"]):

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# oppy = pi + the oppy extension. Every pi argument works (oppy --print "task", oppy --provider ..., ...).
+# oppi = pi + the oppi extension. Every pi argument works (oppi --print "task", oppi --provider ..., ...).
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
-pi_bin="${OPPY_PI:-$(command -v pi)}"
+pi_bin="${OPPI_PI:-$(command -v pi)}"
 [ -x "$here/../lock/node_modules/.bin/pi" ] && pi_bin="$here/../lock/node_modules/.bin/pi"
-exec "$pi_bin" --extension "$here/../extension/oppy.ts" "$@"
+exec "$pi_bin" --extension "$here/../extension/oppi.ts" "$@"

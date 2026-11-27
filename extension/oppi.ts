@@ -1,7 +1,7 @@
 /**
- * oppy: Pi with tools and a prompt rebuilt from the Harness Leaderboard trajectory findings.
+ * oppi: Pi with tools and a prompt rebuilt from the Harness Leaderboard trajectory findings.
  *
- * Load with `pi --extension oppy.ts` (or the `oppy` launcher). One self-contained file, so a harness
+ * Load with `pi --extension oppi.ts` (or the `oppi` launcher). One self-contained file, so a harness
  * runner only has to upload it. It replaces Pi's four default tools and its system prompt:
  *
  *   bash   default timeout, stated in the tool description and in the result; on timeout only the
@@ -15,8 +15,8 @@
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
  *
- * Settings (environment): OPPY_BASH_TIMEOUT (seconds, default 300), OPPY_MAX_OUTPUT_CHARS (default
- * 12000), OPPY_OUTPUT_DIR (default /tmp/oppy-output).
+ * Settings (environment): OPPI_BASH_TIMEOUT (seconds, default 300), OPPI_MAX_OUTPUT_CHARS (default
+ * 12000), OPPI_OUTPUT_DIR (default /tmp/oppi-output).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
@@ -33,10 +33,10 @@ const num = (name: string, fallback: number) => {
 	const value = Number(process.env[name]);
 	return Number.isFinite(value) && value > 0 ? value : fallback;
 };
-const DEFAULT_TIMEOUT_S = num("OPPY_BASH_TIMEOUT", 300);
+const DEFAULT_TIMEOUT_S = num("OPPI_BASH_TIMEOUT", 300);
 const MAX_TIMEOUT_S = 24 * 3600;
-const MAX_OUTPUT_CHARS = num("OPPY_MAX_OUTPUT_CHARS", 12_000);
-const OUTPUT_DIR = process.env.OPPY_OUTPUT_DIR || "/tmp/oppy-output";
+const MAX_OUTPUT_CHARS = num("OPPI_MAX_OUTPUT_CHARS", 12_000);
+const OUTPUT_DIR = process.env.OPPI_OUTPUT_DIR || "/tmp/oppi-output";
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
@@ -46,7 +46,7 @@ const EDIT_SNIPPET_CHARS = 3_000;
 
 export function systemPrompt(cwd: string, contextFiles: { path: string; content: string }[] = []): string {
 	const parts = [
-		`You are oppy, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
+		`You are oppi, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
 
 Tools: bash, read, edit, write.
 - bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
@@ -403,7 +403,7 @@ function writeTool(cwd: string) {
 	};
 }
 
-export default function oppy(pi: ExtensionAPI) {
+export default function oppi(pi: ExtensionAPI) {
 	const cwd = process.cwd();
 	pi.registerTool(bashTool() as any);
 	pi.registerTool(readTool(cwd) as any);

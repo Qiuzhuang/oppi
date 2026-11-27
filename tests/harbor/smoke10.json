@@ -25,7 +25,7 @@
   ],
   "agents": [
     {
-      "import_path": "oppy_harbor:PiLocked",
+      "import_path": "oppi_harbor:PiLocked",
       "model_name": "openai/qwen3.5-9b",
       "kwargs": {
         "model_api": "openai-completions",
@@ -40,7 +40,7 @@
       }
     },
     {
-      "import_path": "oppy_harbor:Oppy",
+      "import_path": "oppi_harbor:Oppi",
       "model_name": "openai/qwen3.5-9b",
       "kwargs": {
         "model_api": "openai-completions",
