@@ -1,0 +1,778 @@
+diff --git a/docs/harness-settings.md b/docs/harness-settings.md
+index edeacad..dba0553 100644
+--- a/docs/harness-settings.md
++++ b/docs/harness-settings.md
+@@ -37,6 +37,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | **given** (`kwargs.context_window`): the model's window, as model_metadata.context_window of its custom connection (HFFx); without one it cannot compute its compaction point |
+ | Claude Code (minimal) | **given** (`env.CLAUDE_CODE_MAX_CONTEXT_TOKENS`): the model's window |
+ | oh-my-pi | **given** (`env.HLB_CONTEXT_WINDOW`): the model's window, as contextWindow on its models.yml entry (HFOhMyPi); for a model it does not know it would assume 128,000 |
++| oppy | **given** (`env.HLB_CONTEXT_WINDOW`): the model's window, as contextWindow on its models.json model entry (HFPi; from the next run on; the board's trials assumed 128,000, its default for a custom model entry without one) |
+ | Cline | **given** (`kwargs.context_window`): the model's window, as contextWindow and maxInputTokens on the route model's entry of a provider of our own in its models.json (a user-added OpenAI-compatible provider at the meter); it compacts at 90% of it. Its built-in Hugging Face provider reads no model entry for a model outside its catalog, such as a `model:provider` route id: there it never compacts (an unknown model limit is not evidence that the request is full) and caps every reply at 32,000 |
+ | Reasonix | **given** (`kwargs.context_window`): the model's window, as context_window on its provider in config.toml; it compacts at 90% of it. Without one (0) it never compacts |
+ | ZCode | **given** (`kwargs.context_window`): the model's window, as contextWindow on the model rule of a personal provider of its own (provider_config.json); it compacts when a request reaches the window minus min(longest reply, 21,000) minus 13,000: 1,014,576 on GLM-5.3-Flash and DeepSeek-V4.1-Flash, 228,144 on Flint and Ripple. Without a rule it plans for 200,000 tokens and sends Z.ai's GLM fields |
+@@ -65,6 +66,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | when a request reaches 80% of the usable input window (the window, no reply reserved): 838,860 on GLM and DeepSeek, 209,715 on Flint and Ripple; after a context-overflow error it compacts and retries once; LLM-written handoff that replaces older history |
+ | Claude Code (minimal) | told the window, at its blocking limit, the window minus min(reply limit, 20,000) minus 3,000, as in its default mode: 1,025,576 on GLM-5.3-Flash, DeepSeek-V4.1-Flash and Inkling 2 Small, 239,144 on Flint and Ripple; LLM summary (auto-compact); also tool-output clearing |
+ | oh-my-pi | threshold maintenance: a handoff document for a successor, measured between 194,783 and 196,678 reported tokens on a 262,144-token window and between 856,406 and 860,312 on 1,048,576 (its docs: the window minus max(15% of the window, 16,384), which the measurement does not match exactly); LLM-written handoff document that replaces the history (its default method order); also prunes stale tool results |
++| oppy | when the context exceeds the window minus 16,384: 1,032,192 on GLM and DeepSeek, 245,760 on Flint and Ripple (the board's trials: 111,616 under the assumed 128,000); LLM summary, keeps about 20,000 recent tokens |
+ | Cline | when its estimate of the request (characters / 3, scaled up by the provider's count of the previous request, at most 4x) reaches 90% of maxInputTokens: 943,718 on GLM-5.3-Flash and DeepSeek-V4.1-Flash, 235,929 on Flint and Ripple; agentic: an LLM summary call (no tools, at most 8,192 reply tokens) replaces older history, the most recent 20,000 tokens kept |
+ | Reasonix | when its estimate of the next request (calibrated with the provider's reported prompt tokens) reaches 90% of context_window: 943,718 on GLM-5.3-Flash and DeepSeek-V4.1-Flash, 235,929 on Flint and Ripple; fold: the oldest span is written verbatim to a fold-<hash>.md file and replaced by a pointer message, no summary is written; the model re-reads folds with read_file or recall |
+ | ZCode | when a request's tokens reach the window minus min(longest reply, 21,000) minus 13,000 (1,014,576 on GLM-5.3-Flash and DeepSeek-V4.1-Flash, 228,144 on Flint and Ripple); its own: an LLM summary call (max_tokens 20,000, the tool list still sent, the run's effort, last message 'CRITICAL: Respond with TEXT ONLY') replaces the older history (compact/prompt.ts), plus micro-compaction of old tool results |
+@@ -93,6 +95,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | not given: no output limit (a reply that ran out of tokens before any text is sent again once with a limit) |
+ | Claude Code (minimal) | **given** (`env.CLAUDE_CODE_MAX_OUTPUT_TOKENS`): max_tokens = the model's longest reply, at most 128,000 (its ceiling for a model it does not know), on every route since 2026-11-22; the same as Claude Code's default mode (earlier at most 20,000 on a strict route; offline probe: 33,000 on every call on a strict 262,144 window under the 2026-11-13 wiring) |
+ | oh-my-pi | **given** (`env.HLB_MAX_OUTPUT_TOKENS`): max_completion_tokens = the model's longest reply (maxTokens on its entry), lowered on each call to the room left in the window by its own token estimate; the meter's clamp sends a call refused for an undercount again with the room the server counts (Q26, 2026-11-22). From 2026-11-12 to 2026-11-22 the entry got at most 15% of the window on a strict route (39,321 on Flint and Ripple, 157,286 on DeepSeek-V4.1-Flash), because omp's estimate ran under the endpoint's count on Ripple (by 2 to 1,527 tokens) and the refused first call ended 478 of 595 Ripple trials (run 8a67) before the clamp existed |
++| oppy | **given** (`env.HLB_MAX_OUTPUT_TOKENS`): max_completion_tokens = the model's longest reply (maxTokens on its model entry), lowered on each call to the window minus its estimate of the input minus 4,096 (the board's trials: 16,384 on every agent call). Inkling 2 Mini's cells (2026-11-21 and 22, before the meter's strict clamp) ran with at most 15% of the window (157,286), oh-my-pi's cap: without it its estimate ran under the endpoint's count by about 4,600 tokens, more than its 4,096 safety room, so calls asking for the window minus its estimate were refused with HTTP 400 and the agent exited (run 64ff, cancelled). Since the meter's strict clamp (2026-11-21) no cap is set |
+ | Cline | **given** (`kwargs.max_output_tokens`): max_tokens = max(32,000, 30% of the longest reply), at most the longest reply, lowered to the room left in the window by its own estimate (minus 1,024): 39,321 on GLM-5.3-Flash, 117,964 on DeepSeek-V4.1-Flash, 78,643 on Flint and Ripple; its compaction summary calls at most 8,192. Without the entry: 32,000 on every call |
+ | Reasonix | **given** (`kwargs.max_output_tokens`): max_tokens = max_output_tokens unchanged on every call, never lowered to the room left in the window: the model's longest reply on every route since 2026-11-22 (131,072 on GLM-5.3-Flash, 393,216 on DeepSeek-V4.1-Flash, 262,144 on Flint and Ripple, where the meter drops it and the server gives the room left). Earlier, on a strict route, the 10% its compaction at 90% leaves free minus 10,000 (94,858 on DeepInfra, 16,215 on Flint and Ripple). Without it no max_tokens on a host other than api.deepseek.com |
+ | ZCode | **given** (`kwargs.max_output_tokens`): max_tokens = the model's longest reply (the rule's maxOutputTokens, which our rule maps to max_tokens), lowered to the room left in the window by its own estimate: with a 20,000-token window the first call asked 15,197. Without a rule max_completion_tokens 128,000. Its estimate counts under the server's (Flint 2026-11-14: 3,435 for a 5,989-token prompt); since 2026-11-22 the meter's clamp sends such a refused call again with the room the server counts. From 2026-11-14 to 2026-11-22 the rule got 24,000 on a strict route instead |
+@@ -121,6 +124,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | **given** (`kwargs.supports_vision`): the model's input, as supports_vision in the connection's model_metadata (from the next run on). Its earlier trials had none: a custom connection then sends no images, also on GLM and DeepSeek; its read_file answers an image with '[Tool images were retained but not sent: this model does not accept inline images and no vision fallback is available. ...]'. With supports_vision true the image follows the tool message as an image_url part in a user message ('The tool "read_file" returned 1 image(s).') |
+ | Claude Code (minimal) | not given: text and image for every model: its Read tool returns an image file as an image block in the tool result. Since 2026-11-17 the meter's translator passes that image on as an image part right after the tool message on every route, as the harnesses without the fact send images: GLM-5.3-Flash and DeepSeek-V4.1-Flash see it, Flint's server drops it silently, Ripple's refuses the call (HTTP 400 'Model only supports text input'), which reaches Claude Code as an Anthropic invalid_request_error and ends its run. From 2026-11-09 to 2026-11-17 the translator told a text-only model '[image omitted: this model takes text only]' instead; before 2026-11-09 it replaced every such image with '[image omitted]', so the model never saw an image Claude Code read, on GLM-5.3-Flash and DeepSeek-V4.1-Flash too |
+ | oh-my-pi | **given** (`kwargs.input_modalities`): the model's input, as `input` on the route model's models.yml entry (from the next run on). Without it omp treats a custom model as text only: its read tool answers an image file with the image's metadata and `read <file>?q=<question>` with 'does not support image input', also on GLM-5.3-Flash and DeepSeek-V4.1-Flash, which take images. With text and image the read tool sends the image (converted to WebP) as an image_url part, and `?q=` asks the same model in an image-analysis side call |
++| oppy | **given** (`env.HLB_INPUT_MODALITIES`): the model's input, as input on its models.json entry (HFPi writes the list; from the next run on). The board's trials had its default for a custom model, text only, so its read tool never sent an image to GLM or DeepSeek, which take images |
+ | Cline | **given** (`kwargs.input_modalities`): the model's input, as images on the capabilities of its model entry (tools and reasoning always): with it read_files sends an image it opens as an image_url part in a user message after the tool result; without it read_files answers 'Error reading file: Current model does not support image input'. The first request is the same either way, so re-running only image-reading trials is exact |
+ | Reasonix | **given** (`kwargs.input_modalities`): the model's input, as vision_models = [the route model] on its provider where the model takes images: that adds its view_image tool (17 -> 18 tools in every request), whose result sends the image as an image_url part in a user message after the tool result; without it read_file answers an image file with an error and no image goes out. The tool list changes with the fact, so every request does |
+ | ZCode | **given** (`kwargs.input_modalities`): the model's input, as supportsImage on the rule's inputFormat: true sends an image it reads or is given as an image_url data URL part, false replaces it with '[Media omitted from provider request because the selected model does not support ...]' |
+@@ -149,6 +153,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | none: its custom connections have no reasoning controls (its effort setting applies to AI Gateway models); the meter sets the run's effort on every call |
+ | Claude Code (minimal) | --effort -> output_config.effort; the meter's translator sets reasoning_effort |
+ | oh-my-pi | --thinking -> reasoning_effort |
++| oppy | --thinking -> reasoning_effort |
+ | Cline | --thinking -> reasoning_effort as given (low, medium, high, xhigh); it refuses max ('invalid thinking level'), so max runs ask xhigh and the meter sends max |
+ | Reasonix | per route (reasoning_protocol): DeepSeek-V4.1-Flash 'deepseek': --effort <effort> with supported_efforts [low, medium, high, max] -> reasoning_effort as given plus thinking {type: enabled}; GLM-5.3-Flash 'glm': thinking {type: enabled} and no reasoning_effort (its effort table knows only the bare id glm-5.3-flash; on the route id it refuses to start with a level or supported_efforts: 'effort must be enabled or disabled'), so the meter alone sends the run's effort; Flint and Ripple 'glm' (no effort switch): thinking {type: enabled}, which SGLang 0.5.16 and 0.5.19 do not read, and no reasoning_effort. Every protocol used sends the model's earlier reasoning back as reasoning_content (glm on every turn that reasoned, deepseek on tool-call turns); until 2026-11-18 Flint and Ripple ran on 'none', which sent none back. A model without a protocol keeps its own detection and gets --effort |
+ | ZCode | the run's effort as the selected reasoningLevel, which our model rule maps to reasoning_effort (low, medium, high and the run's own level sent as themselves); without a rule ZCode sends thinking {type: enabled}, enable_thinking true, reasoning {effort} and reasoning_effort high (max for its built-in glm-5.3-flash). Parent decision 2026-11-11: our standard rule, disclosed |
+@@ -177,6 +182,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | no temperature or top_p |
+ | Claude Code (minimal) | no temperature or top_p |
+ | oh-my-pi | no temperature or top_p |
++| oppy | no temperature or top_p |
+ | Cline | no temperature or top_p |
+ | Reasonix | no temperature or top_p |
+ | ZCode | no temperature or top_p |
+@@ -205,6 +211,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | nothing |
+ | Claude Code (minimal) | nothing |
+ | oh-my-pi | nothing |
++| oppy | nothing |
+ | Cline | telemetry (OpenTelemetry events) (a user setting (global-settings.json telemetryOptOut) that sends nothing to the model; its PostHog feature-flag request to data.cline.bot has no switch and stays (refused offline on DeepSWE; the flags it got did not change the tool list)) |
+ | Reasonix | OS sandbox for shell commands (bubblewrap) and the workspace-only write scope of its file tools (bubblewrap needs user namespaces the task container does not give ('When no OS sandbox backend is available, bash = enforce refuses bash execution'); the container is the boundary, as for the other harnesses, so file tools may write anywhere too (without allow_write they refuse paths outside the workspace: probe aw-none 'write refused ... outside the workspace write scope', aw-root wrote)); anonymous telemetry (REASONIX_TELEMETRY=0 and DO_NOT_TRACK=1 (docs/GUIDE.md: telemetry needs a one-time interactive consent and is off in CI or with either variable); sends nothing to the model) |
+ | ZCode | AskUserQuestion, EnterPlanMode and ExitPlanMode tools (its own batch-task guide removes them (apps/zcode-cli/docs/usage/13-automation.md): nobody answers a question or approves a plan in a headless run); Z.ai's built-in provider catalog refresh (a background GET to zcode.z.ai with its version and platform, a few seconds after start) (no switch but its endpoint origin (ZCODE_ENDPOINT_ORIGIN, packages/shared/src/zcodeEndpoint.ts); it answered with a built-in catalog revision that differs from the bundled one ('ZCode Built-in 刷新失败 ... revision 43' in a local proof's stderr), and nothing of the catalog is used with a personal provider. Pointed at an address nothing listens on, so no vendor host is contacted in any phase (the same in DeepSWE's offline phase)) |
+@@ -233,6 +240,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | 14 tools: shell, read_file, write_file, edit_file, glob_files, grep_files, web_fetch, subagent, skill, install_skill, capability_search, mcp_select_tool, ask_user_question, read_tool_result (web_search needs AI Gateway, so a custom connection has none) |
+ | Claude Code (minimal) | 3 tools: Bash, Read, Edit (minimal mode; the default mode offers about 20 up front plus deferred ones). Hooks, LSP, plugin sync, attribution, auto-memory and background prefetches are off |
+ | oh-my-pi | 11 tools: read, bash, edit, write, glob, grep, eval, task (subagents), wait, todo, web_search (its keyless public search aggregate, DuckDuckGo and others, called from the sandbox) |
++| oppy | read, bash, edit, write (oppy's versions, hlb/data/oppy.ts) |
+ | Cline | read_files (text with '<n> \| ' line numbers, images as image parts), run_commands, editor, submit_and_exit: its headless --yolo preset (no subagents, agent teams or skills tool) |
+ | Reasonix | 17 tools in every request: ask, await_user, bash (foreground commands cut at 120 s unless the model sets timeout_seconds or runs them in the background), bash_output, complete_step, dispatch_to_project, edit_file, kill_shell, list_peers, open_projects, read_file ('<n>→' line numbers), recall, send_peer_message, todo_write, use_capability, wait, write_file (+ view_image where the model takes images); search (grep, glob, ls), multi_edit, web_fetch, browser tools (an installed Chrome only, none downloaded), LSP, subagents (explore, research, review, spawn_agents) and skills behind use_capability, as shipped |
+ | ZCode | Agent (subagents: their own session, their calls also go through the meter), Bash, Edit, Read, SendMessage, Skill, TaskOutput, TaskStop, TodoRead, TodoWrite, WebFetch, Write and ReadSessionContext (13 tools at v3.17.2 with its batch-task flags and its default runtime config; the 3.18 source sync adds nine session-control tools); no grep or glob tool: find and grep in Bash are shell functions over the bfs and ugrep its packaged CLI ships, and rg is the Microsoft ripgrep it ships (after the image's own), all where the image can run them. WebFetch fetches from the sandbox and asks the same model about the page in a side call |
+@@ -261,6 +269,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | AGENTS.md (and its other instruction files) and skills from .fx/skills, ~/.fx/skills and other agents' folders |
+ | Claude Code (minimal) | none: CLAUDE.md auto-discovery and auto-memory are off in minimal mode |
+ | oh-my-pi | AGENTS.md, CLAUDE.md and its other context files from the working directory and its ancestors; rules and skills discovery |
++| oppy | AGENTS.md or CLAUDE.md, appended to oppy's own system prompt; no memory |
+ | Cline | workspace rules (.clinerules, .cline/rules) and AGENTS.md, global rules |
+ | Reasonix | hierarchical REASONIX.md, AGENTS.md and CLAUDE.md in the workspace; its skills index in the first user message |
+ | ZCode | ~/.zcode/AGENTS.md, then the project's AGENTS.md; a .env up from the working directory is loaded into its own environment |
+@@ -289,6 +298,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | fx ask --yolo --json (full access, permission checks off) |
+ | Claude Code (minimal) | bypassPermissions, --print, --bare, instruction on stdin |
+ | oh-my-pi | omp --print --mode json, approval mode yolo (its default), instruction as the last argument after -- |
++| oppy | no approvals or sandbox (Pi's); pi --print --mode json --extension oppy.ts, instruction as the last argument after -- |
+ | Cline | cline -P hlb -m <model> --json --yolo --thinking <effort> -- <instruction> (everything auto-approved, no sandbox); checkpoints with git stash create in the workspace, as shipped |
+ | Reasonix | reasonix run --permission-mode bypassPermissions --output-format json --metrics <file> --trajectory <file> [--effort <effort>] -- <instruction> (every tool call auto-approved), OS sandbox off and writes allowed anywhere ([sandbox] bash = off, allow_write = ['/']) |
+ | ZCode | zcode --prompt <instruction> --cwd <dir> --mode yolo (every tool auto-approved, no OS sandbox: 'neither read-only mode nor a sandbox') |
+@@ -317,6 +327,7 @@ Every harness with an option for the input the route's model takes gets it (colu
+ | fx | no step cap (FX_MAX_AGENT_STEPS unset); no product telemetry |
+ | Claude Code (minimal) | no turn, budget or time cap inside the harness (benchmark timeout only); retries: its own (CLAUDE_CODE_MAX_RETRIES) |
+ | oh-my-pi | no turn, time or cost cap by default (--max-time, --max-cost unset); advisor off |
++| oppy | no turn cap; on a context overflow it compacts and retries once |
+ | Cline | no turn cap; an answer without a tool call gets '[SYSTEM] This run is not complete until you call ... submit_and_exit' and the loop goes on; it stops after 3 consecutive mistakes (--retries default); no timeout of its own (-t unset) |
+ | Reasonix | no step cap (--max-steps unset: automatic); the run ends when the model answers without a tool call; a stream that stays silent 300 s is retried (up to 6 attempts per call); its stall pause is off by default; no timeout of its own |
+ | ZCode | no turn cap of its own (no --max-turns); the turn ends when the model answers without a tool call; no timeout of its own (Harbor's agent timeout ends it); subagents at most 4 turns unless asked otherwise |
+@@ -334,6 +345,7 @@ A harness whose package leaves its own dependencies open installs from a lockfil
+ | Harness | Locked | How |
+ |---|---|---|
+ | Pi | @earendil-works/pi-agent-core 1.5.0, @earendil-works/pi-ai 1.5.0, @earendil-works/pi-codemode 1.5.0, @earendil-works/pi-mcp 1.5.0, @earendil-works/pi-tui 1.5.0 | npm ci from its lockfile (hlb/data/locks/pi; every package, transitive ones included), from the next run on; pi-coding-agent 1.2.0 takes these libraries at ^1.2.0, so the board's trials took the newest 1.x at each install: 1.3.0 (99.5% of the GLM-5.3-Flash trials, 95.6% of the DeepSeek-V4.1-Flash ones) or 1.4.0 (the rest and every Flint trial). A re-run of the board's unlocked cells (a launch at the public identity, run.json npm_before) installs as those trials did, without the lock, with npm --before the launch of the run most of them first ran in, so it takes their libraries (1.3.0 on GLM-5.3-Flash and DeepSeek-V4.1-Flash) |
++| oppy | @earendil-works/pi-agent-core 1.5.0, @earendil-works/pi-ai 1.5.0, @earendil-works/pi-codemode 1.5.0, @earendil-works/pi-mcp 1.5.0, @earendil-works/pi-tui 1.5.0 | npm ci from its lockfile (hlb/data/locks/pi; every package, transitive ones included), from the next run on; pi-coding-agent 1.2.0 takes these libraries at ^1.2.0, so the board's trials took the newest 1.x at each install: 1.3.0 (99.5% of the GLM-5.3-Flash trials, 95.6% of the DeepSeek-V4.1-Flash ones) or 1.4.0 (the rest and every Flint trial). A re-run of the board's unlocked cells (a launch at the public identity, run.json npm_before) installs as those trials did, without the lock, with npm --before the launch of the run most of them first ran in, so it takes their libraries (1.3.0 on GLM-5.3-Flash and DeepSeek-V4.1-Flash) |
+ | OpenHands SDK | agent-client-protocol 0.12.1, binaryornot 0.6.0, browser-use 0.11.13, cachetools 8.0.0, certifi 2026.10.23, deprecation 2.1.0, fakeredis 2.40.0, fastmcp 4.1.8, filelock 3.32.7, func-timeout 4.3.5, httpx 0.28.1, joserfc 1.8.0, jsonschema 4.26.0, libtmux 0.62.0, litellm 1.105.7, lmnr 0.7.67, pillow 13.0.0, psutil 7.2.2, pydantic 2.14.3, python-frontmatter 1.3.0, python-json-logger 4.2.0, tenacity 9.1.4, tom-swe 1.0.3, tree-sitter 0.26.1, tree-sitter-bash 0.25.1, websockets 16.1.1 | uv pip sync --require-hashes from its lock (hlb/data/locks/openhands-sdk/requirements.txt: every package, transitive ones included, with its sha256 hashes; uv pip compile --universal --generate-hashes of openhands-sdk==1.62.0 and openhands-tools==1.62.0 from pypi.org on 2026-11-12). openhands-sdk and openhands-tools take litellm, fastmcp, browser-use, lmnr and others at open ranges, so an unlocked install takes whatever is newest that day. Listed: the packages they require directly. |
+ 
+ ## Sources
+@@ -521,6 +533,20 @@ A harness whose package leaves its own dependencies open installs from a lockfil
+ - permissions: oh-my-pi v18.18.0 docs/approval-mode.md (tools.approvalMode default yolo); hlb/harbor_ext/agents.py HFOhMyPi
+ - loop: oh-my-pi v18.18.0 --help, docs/settings.md (advisor.enabled false)
+ 
++**oppy** (1.2.0)
++
++- context_window: @earendil-works/pi-coding-agent@1.2.0 dist/core/provider-composer.js:109 (contextWindow ?? 128000); Harbor pi.py _build_custom_models_json sets no contextWindow, HFPi adds it; Joel, 2026-11-07 (fix forward, no re-run)
++- output_limit: provider-composer.js:110 (maxTokens ?? 16384); @earendil-works/pi-ai@1.2.0 dist/api/simple-options.js clampMaxTokensToContext (CONTEXT_SAFETY_TOKENS 4096) in buildBaseOptions; dist/utils/estimate.js (last call's reported usage plus 3.5 characters per token for the messages after it, system prompt and tools included); meter: 16,384 on 24,230 of 25,638 sampled board calls
++- input_modalities: pi-coding-agent 1.2.0 dist/core/provider-composer.js (input: definition.input ?? ['text']), docs/models.md ('Describe model input'); .cache/release-v0.1.2/image-check: Pi sent no image on Ripple's image tasks (run 0cf6); offline probe 2026-11-09 (.cache/translator-images/probe, Pi 1.2.0): without input the read tool answers an image with 'Read image file [image/png] [Current model does not support images. The image will be omitted ...]'; with ['text', 'image'] the image reaches the provider as an image_url part, and the first request is identical
++- compaction: pi bundle shouldCompact (contextTokens > contextWindow minus reserveTokens), DEFAULT_COMPACTION_SETTINGS reserveTokens 16384, keepRecentTokens 2e4; meter: drops at a median 111,040 to 111,278 on the board
++- effort: hlb/wiring.py _pi; meter
++- sampling: meter: none on all sampled calls
++- tools: hlb/data/oppy.ts
++- instructions: hlb/data/oppy.ts systemPrompt
++- permissions: HFOppy.build_cli_flags
++- loop: Harness Lens pi agent_loop and compaction
++- install: npm registry (pi-coding-agent 1.2.0 dependencies; 1.3.0 published 2026-10-15, 1.4.0 2026-10-21, 1.5.0 2026-11-02); lock written 2026-11-08 with npm install --package-lock-only --registry https://registry.npmjs.org/; harness-wiring review 2026-11-07 finding 3; board trials by their first model call against the publish times (.cache/v012-fixes/pi_versions.py); the DeepSWE trials of the GLM-5.3-Flash and DeepSeek-V4.1-Flash cells by their own records (trial.log: Harbor's unlocked npm install -g of pi-coding-agent@1.2.0; result.json agent_info.version 1.2.0 and agent_setup.started_at against the publish times; docs/incidents/deepswe-lookup-rerun-launch.md); npm install --before=2026-10-20T01:18:39Z resolves pi-ai, pi-agent-core, pi-codemode, pi-tui and pi-mcp to 1.3.0 (checked 2026-11-08)
++
+ **Cline** (3.0.74)
+ 
+ - context_window: cline/cline cli-v3.0.74 sdk/packages/core/src/extensions/context/compaction.ts, compaction-shared.ts (resolveEffectiveMaxInputTokens), services/providers/local-provider-registry.ts (registerCustomProvider); offline probe 2026-11-11 (.cache/new-harnesses-1111/cline/probe: cw_tiny, ps_tiny, mt_models, cu1): a model entry under the built-in provider changes nothing, under a provider of our own it sets the reply limit; hlb/harbor_ext/agents.py HFCline.settings_files
+diff --git a/hlb/data/harness_settings.json b/hlb/data/harness_settings.json
+index ce2152d..ff67adf 100644
+--- a/hlb/data/harness_settings.json
++++ b/hlb/data/harness_settings.json
+@@ -347,6 +347,81 @@
+     "permissions": {"mode": "bypassPermissions, --print, --bare, instruction on stdin", "source": "Harbor claude_code.py run(); hlb/harbor_ext/agents.py HFClaudeCodeBare"},
+     "loop": {"limits": "no turn, budget or time cap inside the harness (benchmark timeout only); retries: its own (CLAUDE_CODE_MAX_RETRIES)", "source": "Harness Lens agent_loop; Harbor passes no --max-turns"}
+   },
++  "oppy": {
++    "context_window": {
++      "given": true,
++      "path": [
++        "env",
++        "HLB_CONTEXT_WINDOW"
++      ],
++      "assumes": "the model's window, as contextWindow on its models.json model entry (HFPi; from the next run on; the board's trials assumed 128,000, its default for a custom model entry without one)",
++      "source": "@earendil-works/pi-coding-agent@1.2.0 dist/core/provider-composer.js:109 (contextWindow ?? 128000); Harbor pi.py _build_custom_models_json sets no contextWindow, HFPi adds it; Joel, 2026-11-07 (fix forward, no re-run)"
++    },
++    "output_limit": {
++      "given": true,
++      "path": [
++        "env",
++        "HLB_MAX_OUTPUT_TOKENS"
++      ],
++      "strict_window": "lowers",
++      "sends": "max_completion_tokens = the model's longest reply (maxTokens on its model entry), lowered on each call to the window minus its estimate of the input minus 4,096 (the board's trials: 16,384 on every agent call). Inkling 2 Mini's cells (2026-11-21 and 22, before the meter's strict clamp) ran with at most 15% of the window (157,286), oh-my-pi's cap: without it its estimate ran under the endpoint's count by about 4,600 tokens, more than its 4,096 safety room, so calls asking for the window minus its estimate were refused with HTTP 400 and the agent exited (run 64ff, cancelled). Since the meter's strict clamp (2026-11-21) no cap is set",
++      "source": "provider-composer.js:110 (maxTokens ?? 16384); @earendil-works/pi-ai@1.2.0 dist/api/simple-options.js clampMaxTokensToContext (CONTEXT_SAFETY_TOKENS 4096) in buildBaseOptions; dist/utils/estimate.js (last call's reported usage plus 3.5 characters per token for the messages after it, system prompt and tools included); meter: 16,384 on 24,230 of 25,638 sampled board calls"
++    },
++    "input_modalities": {
++      "given": true,
++      "path": [
++        "env",
++        "HLB_INPUT_MODALITIES"
++      ],
++      "assumes": "the model's input, as input on its models.json entry (HFPi writes the list; from the next run on). The board's trials had its default for a custom model, text only, so its read tool never sent an image to GLM or DeepSeek, which take images",
++      "source": "pi-coding-agent 1.2.0 dist/core/provider-composer.js (input: definition.input ?? ['text']), docs/models.md ('Describe model input'); .cache/release-v0.1.2/image-check: Pi sent no image on Ripple's image tasks (run 0cf6); offline probe 2026-11-09 (.cache/translator-images/probe, Pi 1.2.0): without input the read tool answers an image with 'Read image file [image/png] [Current model does not support images. The image will be omitted ...]'; with ['text', 'image'] the image reaches the provider as an image_url part, and the first request is identical"
++    },
++    "compaction": {
++      "trigger": "when the context exceeds the window minus 16,384: 1,032,192 on GLM and DeepSeek, 245,760 on Flint and Ripple (the board's trials: 111,616 under the assumed 128,000)",
++      "method": "LLM summary, keeps about 20,000 recent tokens",
++      "source": "pi bundle shouldCompact (contextTokens > contextWindow minus reserveTokens), DEFAULT_COMPACTION_SETTINGS reserveTokens 16384, keepRecentTokens 2e4; meter: drops at a median 111,040 to 111,278 on the board"
++    },
++    "effort": {
++      "path": [
++        "kwargs",
++        "thinking"
++      ],
++      "sends": "--thinking -> reasoning_effort",
++      "source": "hlb/wiring.py _pi; meter"
++    },
++    "sampling": {
++      "sends": "no temperature or top_p",
++      "source": "meter: none on all sampled calls"
++    },
++    "disabled": [],
++    "tools": {
++      "default": "read, bash, edit, write (oppy's versions, hlb/data/oppy.ts)",
++      "source": "hlb/data/oppy.ts"
++    },
++    "instructions": {
++      "files": "AGENTS.md or CLAUDE.md, appended to oppy's own system prompt; no memory",
++      "source": "hlb/data/oppy.ts systemPrompt"
++    },
++    "permissions": {
++      "mode": "no approvals or sandbox (Pi's); pi --print --mode json --extension oppy.ts, instruction as the last argument after --",
++      "source": "HFOppy.build_cli_flags"
++    },
++    "loop": {
++      "limits": "no turn cap; on a context overflow it compacts and retries once",
++      "source": "Harness Lens pi agent_loop and compaction"
++    },
++    "install": {
++      "locked": {
++        "@earendil-works/pi-agent-core": "1.5.0",
++        "@earendil-works/pi-ai": "1.5.0",
++        "@earendil-works/pi-codemode": "1.5.0",
++        "@earendil-works/pi-mcp": "1.5.0",
++        "@earendil-works/pi-tui": "1.5.0"
++      },
++      "how": "npm ci from its lockfile (hlb/data/locks/pi; every package, transitive ones included), from the next run on; pi-coding-agent 1.2.0 takes these libraries at ^1.2.0, so the board's trials took the newest 1.x at each install: 1.3.0 (99.5% of the GLM-5.3-Flash trials, 95.6% of the DeepSeek-V4.1-Flash ones) or 1.4.0 (the rest and every Flint trial). A re-run of the board's unlocked cells (a launch at the public identity, run.json npm_before) installs as those trials did, without the lock, with npm --before the launch of the run most of them first ran in, so it takes their libraries (1.3.0 on GLM-5.3-Flash and DeepSeek-V4.1-Flash)",
++      "source": "npm registry (pi-coding-agent 1.2.0 dependencies; 1.3.0 published 2026-10-15, 1.4.0 2026-10-21, 1.5.0 2026-11-02); lock written 2026-11-08 with npm install --package-lock-only --registry https://registry.npmjs.org/; harness-wiring review 2026-11-07 finding 3; board trials by their first model call against the publish times (.cache/v012-fixes/pi_versions.py); the DeepSWE trials of the GLM-5.3-Flash and DeepSeek-V4.1-Flash cells by their own records (trial.log: Harbor's unlocked npm install -g of pi-coding-agent@1.2.0; result.json agent_info.version 1.2.0 and agent_setup.started_at against the publish times; docs/incidents/deepswe-lookup-rerun-launch.md); npm install --before=2026-10-20T01:18:39Z resolves pi-ai, pi-agent-core, pi-codemode, pi-tui and pi-mcp to 1.3.0 (checked 2026-11-08)"
++    }
++  },
+   "oh-my-pi": {
+     "context_window": {
+       "given": true,
+diff --git a/hlb/data/harnesses.json b/hlb/data/harnesses.json
+index 54afd88..8ab9f0e 100644
+--- a/hlb/data/harnesses.json
++++ b/hlb/data/harnesses.json
+@@ -15,6 +15,7 @@
+     "fx",
+     "claude-code-bare",
+     "oh-my-pi",
++    "oppy",
+     "cline",
+     "reasonix",
+     "zcode",
+@@ -164,6 +165,20 @@
+       "command": "printf %s <task> | claude --verbose --output-format=stream-json --effort <effort> --permission-mode=bypassPermissions --bare --print",
+       "deviations": "Claude Code in its minimal mode (--bare, which sets CLAUDE_CODE_SIMPLE=1): three tools (Bash, Read, Edit), a one-line system prompt, no CLAUDE.md discovery, auto-memory, hooks, plugins or LSP. Terminal-Bench's own leaderboard runs Claude Code this way. Otherwise set up as Claude Code: requests are translated from Anthropic Messages to Chat Completions inside the sandbox (tools, streaming, thinking preserved) because the router's Messages route ignores reasoning effort. An image its Read tool opens goes on as an image part on every route (Claude Code has no setting for the input a model takes): a text-only server drops it (Flint) or refuses the call (Ripple), which ends the run."
+     },
++    "oppy": {
++      "display": "oppy",
++      "vendor": "Hugging Face",
++      "color": "#7C3AED", "logo": "pi.svg",
++      "version": "1.2.0",
++      "released": false,
++      "lens": null,
++      "class": "hlb.harbor_ext.agents:HFOppy",
++      "model_prefix": "openai/",
++      "wire_api": "Speaks Chat Completions through a custom provider in its model settings, pointed at our proxy.",
++      "command": "pi --print --mode json --provider harbor-endpoint --model <model> --extension oppy.ts --thinking <effort> -- <task>",
++      "deviations": "Pi 1.2.0 set up as Pi (same lock, compat.supportsDeveloperRole=false, the model's limits and input on its model entry) with one extension, hlb/data/oppy.ts, that replaces its tools and system prompt (HFOppy).",
++      "lock": "pi"
++    },
+     "oh-my-pi": {
+       "display": "oh-my-pi",
+       "vendor": "Stencil Labs",
+diff --git a/hlb/data/oppy.ts b/hlb/data/oppy.ts
+new file mode 100644
+index 0000000..49a417d
+--- /dev/null
++++ b/hlb/data/oppy.ts
+@@ -0,0 +1,416 @@
++/**
++ * oppy: Pi with tools and a prompt rebuilt from the Harness Leaderboard trajectory findings.
++ *
++ * Load with `pi --extension oppy.ts` (or the `oppy` launcher). One self-contained file, so a harness
++ * runner only has to upload it. It replaces Pi's four default tools and its system prompt:
++ *
++ *   bash   default timeout, stated in the tool description and in the result; on timeout only the
++ *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
++ *          running; output goes to a file, so a chatty background job can neither block the call nor
++ *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
++ *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
++ *   read   Pi's read, but an image result names its file.
++ *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
++ *   write  Pi's write, but the result says what was written.
++ *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
++ *          fails with Pi's validation error, which names the expected parameter.
++ *
++ * Settings (environment): OPPY_BASH_TIMEOUT (seconds, default 300), OPPY_MAX_OUTPUT_CHARS (default
++ * 12000), OPPY_OUTPUT_DIR (default /tmp/oppy-output).
++ */
++import { spawn, spawnSync } from "node:child_process";
++import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
++import { join } from "node:path";
++import {
++	createEditToolDefinition,
++	createReadToolDefinition,
++	createWriteToolDefinition,
++	type ExtensionAPI,
++} from "@earendil-works/pi-coding-agent";
++import { Type } from "typebox";
++
++const num = (name: string, fallback: number) => {
++	const value = Number(process.env[name]);
++	return Number.isFinite(value) && value > 0 ? value : fallback;
++};
++const DEFAULT_TIMEOUT_S = num("OPPY_BASH_TIMEOUT", 300);
++const MAX_TIMEOUT_S = 24 * 3600;
++const MAX_OUTPUT_CHARS = num("OPPY_MAX_OUTPUT_CHARS", 12_000);
++const OUTPUT_DIR = process.env.OPPY_OUTPUT_DIR || "/tmp/oppy-output";
++const KILL_GRACE_MS = 2_000;
++const EDIT_SNIPPET_CHARS = 3_000;
++
++// ---------------------------------------------------------------------------------------------
++// System prompt
++// ---------------------------------------------------------------------------------------------
++
++export function systemPrompt(cwd: string, contextFiles: { path: string; content: string }[] = []): string {
++	const parts = [
++		`You are oppy, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
++
++Tools: bash, read, edit, write.
++- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
++- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns and after you finish.
++- read: view a file (offset/limit for long ones) or an image.
++- edit: exact-text replacements in one file; put several changes to a file in one call.
++- write: create or overwrite a file.
++
++Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`,
++	];
++	for (const file of contextFiles) parts.push(`Instructions from ${file.path}:\n${file.content}`);
++	parts.push(`Working directory: ${cwd}`);
++	return parts.join("\n\n");
++}
++
++// ---------------------------------------------------------------------------------------------
++// Argument aliases: what models from other harnesses send. Unknown keys are left for Pi's validator.
++// ---------------------------------------------------------------------------------------------
++
++function alias(args: unknown, map: Record<string, string>): unknown {
++	if (!args || typeof args !== "object" || Array.isArray(args)) return args;
++	const out: Record<string, unknown> = { ...(args as Record<string, unknown>) };
++	for (const [from, to] of Object.entries(map)) {
++		if (from in out && !(to in out)) out[to] = out[from];
++		if (from in out) delete out[from];
++	}
++	return out;
++}
++
++/**
++ * After aliasing: a missing required argument fails here with a message that lists every parameter,
++ * instead of reaching the tool (or Pi's validator, which names only the missing one).
++ */
++function requireArgs(tool: string, args: unknown, params: Record<string, string>, required: string[]): unknown {
++	if (!args || typeof args !== "object" || Array.isArray(args)) return args;
++	const given = args as Record<string, unknown>;
++	const missing = required.filter((name) => given[name] === undefined);
++	if (missing.length === 0) return args;
++	const unknown = Object.keys(given).filter((k) => !(k in params));
++	const expected = Object.entries(params)
++		.map(([name, type]) => `${name} (${type}${required.includes(name) ? ", required" : ", optional"})`)
++		.join(", ");
++	throw new Error(
++		`${tool}: missing required argument ${missing.map((m) => `"${m}"`).join(", ")}.` +
++			(unknown.length ? ` Unknown argument ${unknown.map((u) => `"${u}"`).join(", ")}.` : "") +
++			` ${tool} takes: ${expected}.`,
++	);
++}
++
++const PATH_ALIASES = { file_path: "path", filePath: "path", filename: "path", file: "path", absolute_path: "path" };
++
++// ---------------------------------------------------------------------------------------------
++// Output shaping
++// ---------------------------------------------------------------------------------------------
++
++/** Keep what a terminal would show: text after the last carriage return on each line (progress bars). */
++export function collapseCarriageReturns(text: string): string {
++	if (!text.includes("\r")) return text;
++	return text
++		.replace(/\r\n/g, "\n")
++		.split("\n")
++		.map((line) => {
++			const parts = line.split("\r");
++			for (let i = parts.length - 1; i >= 0; i--) if (parts[i] !== "") return parts[i];
++			return "";
++		})
++		.join("\n");
++}
++
++const countLines = (text: string) => (text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
++
++/**
++ * Cut `text` to about `limit` chars, keeping 1/3 head and 2/3 tail on line boundaries, with a marker
++ * in the middle. `fullPath` is where the complete output is saved.
++ */
++export function truncateMiddle(text: string, limit: number, fullPath?: string): { text: string; truncated: boolean } {
++	if (text.length <= limit) return { text, truncated: false };
++	const headBudget = Math.floor(limit / 3);
++	const tailBudget = limit - headBudget;
++	let headEnd = text.lastIndexOf("\n", headBudget);
++	if (headEnd < headBudget / 2) headEnd = headBudget; // one very long line: cut inside it
++	else headEnd += 1;
++	let tailStart = text.indexOf("\n", text.length - tailBudget);
++	if (tailStart === -1 || tailStart - (text.length - tailBudget) > tailBudget / 2) tailStart = text.length - tailBudget;
++	else tailStart += 1;
++	const head = text.slice(0, headEnd);
++	const tail = text.slice(tailStart);
++	const firstOmitted = countLines(head) + (head.endsWith("\n") || head === "" ? 1 : 0);
++	const totalLines = countLines(text);
++	const lastOmitted = totalLines - countLines(tail) + (tail.startsWith("\n") ? 0 : text[tailStart - 1] === "\n" ? 0 : 1);
++	const omittedChars = tailStart - headEnd;
++	const where = fullPath
++		? ` Full output (${totalLines} lines): ${fullPath}. Search it with grep -n PATTERN ${fullPath}, or print a range with sed -n 'START,ENDp' ${fullPath}.`
++		: "";
++	const marker = `${head.endsWith("\n") ? "" : "\n"}[... ${omittedChars} chars omitted (lines ${firstOmitted}-${Math.max(firstOmitted, lastOmitted)} of ${totalLines}).${where} ...]\n`;
++	return { text: head + marker + tail, truncated: true };
++}
++
++// ---------------------------------------------------------------------------------------------
++// Processes
++// ---------------------------------------------------------------------------------------------
++
++const SIGINT_BIT = 1n << 1n; // signal 2 -> bit 1 of the SigIgn mask
++
++/** Pids in process group `pgid` (Linux: /proc; elsewhere: ps). */
++function groupMembers(pgid: number): number[] {
++	if (existsSync("/proc/self/stat")) {
++		const pids: number[] = [];
++		for (const entry of readdirSync("/proc")) {
++			if (!/^\d+$/.test(entry)) continue;
++			try {
++				const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
++				const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
++				if (Number(fields[2]) === pgid) pids.push(Number(entry)); // state ppid pgrp ...
++			} catch {}
++		}
++		return pids;
++	}
++	const ps = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf8" });
++	return (ps.stdout || "")
++		.split("\n")
++		.map((line) => line.trim().split(/\s+/).map(Number))
++		.filter(([pid, group]) => group === pgid && pid > 0)
++		.map(([pid]) => pid);
++}
++
++/**
++ * A process the shell started with `&`: a non-interactive shell runs asynchronous commands with
++ * SIGINT ignored, and an ignored signal stays ignored across exec. (Linux only; elsewhere: false.)
++ */
++function isBackgroundJob(pid: number): boolean {
++	try {
++		const status = readFileSync(`/proc/${pid}/status`, "utf8");
++		const mask = /SigIgn:\s*([0-9a-f]+)/.exec(status)?.[1];
++		return mask !== undefined && (BigInt(`0x${mask}`) & SIGINT_BIT) !== 0n;
++	} catch {
++		return false;
++	}
++}
++
++const signal = (pid: number, sig: NodeJS.Signals) => {
++	try {
++		process.kill(pid, sig);
++	} catch {}
++};
++
++/** Stop the foreground part of a command: SIGINT to the group (background jobs ignore it), then SIGKILL what is left of the foreground. */
++async function stopForeground(pgid: number, exited: () => boolean): Promise<void> {
++	signal(-pgid, "SIGINT");
++	const deadline = Date.now() + KILL_GRACE_MS;
++	while (!exited() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
++	for (const pid of groupMembers(pgid)) if (!isBackgroundJob(pid)) signal(pid, "SIGKILL");
++	signal(pgid, "SIGKILL"); // the shell itself
++}
++
++let runCounter = 0;
++
++interface ShellRun {
++	exitCode: number | null;
++	signal: NodeJS.Signals | null;
++	timedOut: boolean;
++	aborted: boolean;
++	seconds: number;
++	output: string;
++	outputFile: string;
++}
++
++async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
++	mkdirSync(OUTPUT_DIR, { recursive: true });
++	const outputFile = join(OUTPUT_DIR, `run-${process.pid}-${++runCounter}.log`);
++	const fd = openSync(outputFile, "w");
++	const started = Date.now();
++	// stdout and stderr go to a file, not a pipe: a background job that keeps the descriptor can
++	// write to it forever without blocking this call or getting SIGPIPE when the call returns.
++	const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: process.env });
++	closeSync(fd);
++	let exited = false;
++	let timedOut = false;
++	let aborted = false;
++	const done = new Promise<{ code: number | null; sig: NodeJS.Signals | null }>((resolve, reject) => {
++		child.once("error", reject);
++		child.once("exit", (code, sig) => {
++			exited = true;
++			resolve({ code, sig });
++		});
++	});
++	const pgid = child.pid as number;
++	const timer = setTimeout(() => {
++		timedOut = true;
++		void stopForeground(pgid, () => exited);
++	}, timeoutS * 1000);
++	const onAbort = () => {
++		aborted = true;
++		signal(-pgid, "SIGKILL");
++	};
++	abort?.addEventListener("abort", onAbort, { once: true });
++	try {
++		const { code, sig } = await done;
++		const size = statSync(outputFile).size;
++		const buffer = Buffer.alloc(size);
++		const readFd = openSync(outputFile, "r");
++		try {
++			// only what was written up to now: background jobs may keep appending
++			let offset = 0;
++			while (offset < size) {
++				const n = readSync(readFd, buffer, offset, size - offset, offset);
++				if (n <= 0) break;
++				offset += n;
++			}
++		} finally {
++			closeSync(readFd);
++		}
++		return {
++			exitCode: code,
++			signal: sig,
++			timedOut,
++			aborted,
++			seconds: (Date.now() - started) / 1000,
++			output: buffer.toString("utf8"),
++			outputFile,
++		};
++	} finally {
++		clearTimeout(timer);
++		abort?.removeEventListener("abort", onAbort);
++	}
++}
++
++function formatSeconds(s: number): string {
++	return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Tools
++// ---------------------------------------------------------------------------------------------
++
++const bashSchema = Type.Object({
++	command: Type.String({ description: "Bash command to run" }),
++	timeout: Type.Optional(Type.Number({ description: `Seconds before the command is stopped (default ${DEFAULT_TIMEOUT_S})` })),
++});
++
++function bashTool() {
++	return {
++		name: "bash",
++		label: "bash",
++		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
++		promptSnippet: "Run bash commands",
++		parameters: bashSchema,
++		prepareArguments: (args: unknown) => {
++			const out = alias(args, { cmd: "command", script: "command", timeout_seconds: "timeout", timeoutSeconds: "timeout", timeout_sec: "timeout" }) as Record<string, unknown>;
++			if (out && typeof out.timeout === "string" && /^\d+(\.\d+)?$/.test(out.timeout)) out.timeout = Number(out.timeout);
++			return requireArgs("bash", out, { command: "string", timeout: "seconds" }, ["command"]);
++		},
++		async execute(_id: string, params: { command: string; timeout?: number }, abort: AbortSignal | undefined, _onUpdate: unknown, ctx: { cwd?: string } | undefined) {
++			const requested = params.timeout;
++			if (requested !== undefined && (!Number.isFinite(requested) || requested <= 0)) {
++				throw new Error(`Invalid timeout ${requested}: give a positive number of seconds (default ${DEFAULT_TIMEOUT_S}, max ${MAX_TIMEOUT_S}).`);
++			}
++			const timeoutS = Math.min(requested ?? DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S);
++			const cwd = ctx?.cwd || process.cwd();
++			if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
++			const run = await runShell(params.command, cwd, timeoutS, abort);
++			let fullPath: string | undefined;
++			let output = collapseCarriageReturns(run.output);
++			if (output.length > MAX_OUTPUT_CHARS) {
++				fullPath = run.outputFile.replace(/\.log$/, ".full.log");
++				copyFileSync(run.outputFile, fullPath); // a snapshot: background jobs may still append to the original
++			}
++			try {
++				unlinkSync(run.outputFile);
++			} catch {}
++			output = truncateMiddle(output, MAX_OUTPUT_CHARS, fullPath).text;
++			const notes: string[] = [];
++			if (run.aborted) notes.push("[command aborted]");
++			else if (run.timedOut)
++				notes.push(
++					`[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
++				);
++			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
++			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
++			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
++			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
++			return {
++				content: [{ type: "text" as const, text }],
++				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: fullPath },
++				isError: run.aborted || run.timedOut || run.exitCode !== 0,
++			};
++		},
++	};
++}
++
++function readTool(cwd: string) {
++	const base = createReadToolDefinition(cwd);
++	return {
++		...base,
++		description:
++			"Read a text file (up to 2000 lines or 50KB per call; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), which is returned with its path.",
++		prepareArguments: (args: unknown) =>
++			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
++		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
++			const result = await base.execute(id, params, abort, onUpdate, ctx);
++			const content = result.content.map((block: any) =>
++				block.type === "text" && block.text.startsWith("Read image file [")
++					? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${params.path} [`) }
++					: block,
++			);
++			return { ...result, content };
++		},
++	};
++}
++
++const editSchema = Type.Object({
++	path: Type.String(),
++	edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
++});
++
++function editTool(cwd: string) {
++	const base = createEditToolDefinition(cwd);
++	return {
++		...base,
++		parameters: editSchema,
++		description:
++			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the changed lines.",
++		prepareArguments: (args: unknown) => {
++			let out = alias(args, PATH_ALIASES) as Record<string, any>;
++			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;
++			if (Array.isArray(out?.edits))
++				out.edits = out.edits.map((e: unknown) => alias(e, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }));
++			const prepared = base.prepareArguments ? base.prepareArguments(out) : out;
++			return requireArgs("edit", prepared, { path: "string", edits: "list of {oldText, newText}" }, ["path", "edits"]);
++		},
++		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
++			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
++			const diff: string = result.details?.diff ?? "";
++			let snippet = diff.length > EDIT_SNIPPET_CHARS ? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]` : diff;
++			snippet = snippet ? `\n${snippet}` : "";
++			const n = params.edits?.length ?? 1;
++			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). Changed lines (- old, + new):${snippet}` }] };
++		},
++	};
++}
++
++function writeTool(cwd: string) {
++	const base = createWriteToolDefinition(cwd);
++	return {
++		...base,
++		prepareArguments: (args: unknown) =>
++			requireArgs("write", alias(args, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" }), { path: "string", content: "string" }, ["path", "content"]),
++		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
++			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
++			const content: string = params.content ?? "";
++			const lines = countLines(content);
++			return { ...result, content: [{ type: "text", text: `Wrote ${params.path} (${lines} line${lines === 1 ? "" : "s"}, ${Buffer.byteLength(content)} bytes).` }] };
++		},
++	};
++}
++
++export default function oppy(pi: ExtensionAPI) {
++	const cwd = process.cwd();
++	pi.registerTool(bashTool() as any);
++	pi.registerTool(readTool(cwd) as any);
++	pi.registerTool(editTool(cwd) as any);
++	pi.registerTool(writeTool(cwd) as any);
++	pi.on("before_agent_start", (event: any, ctx: any) => {
++		const options = event.systemPromptOptions ?? {};
++		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
++	});
++}
+diff --git a/hlb/harbor_ext/agents.py b/hlb/harbor_ext/agents.py
+index f958787..9f660d5 100644
+--- a/hlb/harbor_ext/agents.py
++++ b/hlb/harbor_ext/agents.py
+@@ -341,6 +341,37 @@ class HFPi(OfflineAgentPhase, Pi):
+         return models_json
+ 
+ 
++OPPY_EXTENSION = DATA / "oppy.ts"  # the oppy extension (oppy repo: extension/oppy.ts), uploaded as is
++OPPY_REMOTE_EXTENSION = "/tmp/hlb-oppy/oppy.ts"
++
++
++class HFOppy(HFPi):
++    """oppy: Pi 1.2.0 installed and wired exactly as HFPi (the same lock, model entry and flags), plus
++    one Pi extension (OPPY_EXTENSION) loaded with --extension. The extension replaces Pi's four tools
++    (bash, read, edit, write) and its system prompt:
++
++    * bash: a default timeout (300 s, OPPY_BASH_TIMEOUT) that stops only the foreground command, so
++      background jobs keep running; output written to a file (a background job holding it neither blocks
++      the call nor dies of SIGPIPE when it returns); long output cut in the middle (1/3 head, 2/3 tail,
++      12,000 chars, OPPY_MAX_OUTPUT_CHARS) with the full output saved; progress bars collapsed; no
++      streamed tool_execution_update events.
++    * read names the image it returns; edit shows the changed lines; write says what it wrote; common
++      argument aliases (file_path, cmd, old_string, ...) are accepted and a missing argument is reported
++      with every parameter the tool takes.
++    * a ~230-token system prompt in place of Pi's (no Pi documentation block).
++    """
++
++    @override
++    async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
++        await self.exec_as_root(environment, command=f"mkdir -p {posixpath.dirname(OPPY_REMOTE_EXTENSION)} && chmod 777 {posixpath.dirname(OPPY_REMOTE_EXTENSION)}")
++        await self._upload_config_text(environment, content=OPPY_EXTENSION.read_text(), remote_path=OPPY_REMOTE_EXTENSION, filename="oppy.ts")
++        await super().run(instruction, environment, context)
++
++    @override
++    def build_cli_flags(self) -> str:
++        return f"--extension {OPPY_REMOTE_EXTENSION} {super().build_cli_flags()}"
++
++
+ # oh-my-pi's prebuilt binaries per version (GitHub release SHA256SUMS.txt), glibc and musl x64.
+ OMP_SHA256 = {"18.18.3": {"x64": "8c9a178fed74ec1da21aafb7d28cd9839b3b0c9e7d607c86cc3b6177355729f4",
+                           "musl-x64": "050ce8c986c7f85ff6c5103ad3316bd2b025a93001354098b51700a5af109004"}}
+diff --git a/hlb/wiring.py b/hlb/wiring.py
+index 3989144..4493c91 100644
+--- a/hlb/wiring.py
++++ b/hlb/wiring.py
+@@ -485,6 +485,7 @@ WIRING: dict[str, Wiring] = {
+     "claude-code": _claude_code,
+     "codex": _codex,
+     "pi": _pi,
++    "oppy": _pi,  # HFOppy is HFPi plus its extension: the same settings
+     "opencode": _opencode,
+     "hermes": _hermes,
+     "mini-swe-agent": _mini_swe_agent,
+diff --git a/tests/test_harness_commands.py b/tests/test_harness_commands.py
+index f717e98..2c9c708 100644
+--- a/tests/test_harness_commands.py
++++ b/tests/test_harness_commands.py
+@@ -31,7 +31,7 @@ EFFORTS = ("high", "low")
+ HARNESSES = list(config.harnesses())
+ # The flags an adapter sends that the line leaves out: where its files go, and how it reaches the proxy.
+ OMITTED = {
+-    "pi": {"--session-dir"}, "oh-my-pi": {"--session-dir"}, "mini-swe-agent": {"--output"},
++    "pi": {"--session-dir"}, "oppy": {"--session-dir"}, "oh-my-pi": {"--session-dir"}, "mini-swe-agent": {"--output"},
+     "qwen-code": {"--openai-api-key", "--openai-base-url"}, "deepseek-harness": {"--patch"}, "grok-build": {"--session-id"},
+     "cline": {"-P"}, "antigravity": {"--add-dir"}, "reasonix": {"--metrics", "--trajectory"}, "zcode": {"--cwd"},
+     "mistral-vibe": {"--output-dir"},
+diff --git a/tests/test_harness_settings.py b/tests/test_harness_settings.py
+index 3597ed4..18ee380 100644
+--- a/tests/test_harness_settings.py
++++ b/tests/test_harness_settings.py
+@@ -73,10 +73,10 @@ def test_every_harness_whose_config_takes_the_limits_gets_the_models_own() -> No
+     # reply limit (the provider's maximum applies).
+     record = config.harness_settings()
+     given = {key: {h for h, s in record.items() if s[key]["given"]} for key in ("context_window", "output_limit")}
+-    assert given["context_window"] == {"claude-code", "codex", "pi", "opencode", "hermes", "kimi-code", "qwen-code", "openclaw", "claude-code-bare", "oh-my-pi",
++    assert given["context_window"] == {"claude-code", "codex", "pi", "oppy", "opencode", "hermes", "kimi-code", "qwen-code", "openclaw", "claude-code-bare", "oh-my-pi",
+                                        "deepseek-harness", "grok-build", "fx", "codex-apply-patch", "cline", "openhands-sdk", "antigravity", "reasonix", "zcode", "copilot-cli",
+                                        "openclaw-reasoning", "mistral-vibe"}
+-    assert given["output_limit"] == {"claude-code", "pi", "opencode", "qwen-code", "openclaw", "openclaw-reasoning", "claude-code-bare", "oh-my-pi", "deepseek-harness", "grok-build",
++    assert given["output_limit"] == {"claude-code", "pi", "oppy", "opencode", "qwen-code", "openclaw", "openclaw-reasoning", "claude-code-bare", "oh-my-pi", "deepseek-harness", "grok-build",
+                                      "cline", "openhands-sdk", "antigravity", "reasonix", "zcode", "copilot-cli", "mistral-vibe"}
+     for harness, s in record.items():
+         assert "open" not in s["context_window"] and "open" not in s["output_limit"], harness
+@@ -85,7 +85,7 @@ def test_every_harness_whose_config_takes_the_limits_gets_the_models_own() -> No
+ # The input the model takes in a harness's own form, with images and text only, where it is not a
+ # list of modalities: Kimi Code's capabilities (its thinking stays on), Pi's entry through the agent
+ # env (HFPi writes the list), fx's supports_vision, Grok Build's vision.
+-NATIVE_INPUT = {"kimi-code": ("thinking,image_in", "thinking"), "pi": ("text,image", "text"), "fx": (True, False), "grok-build": (True, False),
++NATIVE_INPUT = {"kimi-code": ("thinking,image_in", "thinking"), "pi": ("text,image", "text"), "oppy": ("text,image", "text"), "fx": (True, False), "grok-build": (True, False),
+                 "qwen-code": ("text,image", "text"), "hermes": ("text,image", "text"), "openhands-sdk": (True, False), "copilot-cli": (True, False),
+                 "mistral-vibe": (True, False)}
+ 
+@@ -132,7 +132,7 @@ def test_the_harnesses_that_assume_images_for_a_model_they_do_not_know_get_the_m
+     # mini-swe-agent shows the model only text (bash output); Claude Code has no option (the meter's
+     # translator passes or drops its images by the route's input).
+     record = config.harness_settings()
+-    assert {h for h, s in record.items() if s["input_modalities"]["given"]} == {"opencode", "codex", "codex-apply-patch", "deepseek-harness", "oh-my-pi", "kimi-code", "pi",
++    assert {h for h, s in record.items() if s["input_modalities"]["given"]} == {"opencode", "codex", "codex-apply-patch", "deepseek-harness", "oh-my-pi", "kimi-code", "pi", "oppy",
+                                                                                 "openclaw", "openclaw-reasoning", "fx", "grok-build", "qwen-code", "hermes", "cline", "openhands-sdk", "reasonix", "zcode", "copilot-cli",
+                                                                                 "mistral-vibe"}
+ 
+diff --git a/tests/test_record_copy.py b/tests/test_record_copy.py
+index 6390164..dda8f16 100644
+--- a/tests/test_record_copy.py
++++ b/tests/test_record_copy.py
+@@ -288,7 +288,8 @@ def test_no_fingerprint_file_reaches_a_sandbox() -> None:
+     # the responses bridge builds go up from config.ADAPTERS (HFCodex.bridge_bundle). The out-of-memory
+     # guard (oomguard.py) reads the container's memory and process list, no task material.
+     # The OpenHands runner holds only native harness startup and event logging, no task material.
+-    assert uploaded == {"meter.py", "nonet.py", "oomguard.py", "openclaw-transcript.cjs", "codex-unknown-model.json", "codex-unknown-model-prompt.md", "openhands_run.py"}
++    # oppy.ts (HFOppy) is oppy's Pi extension: its tools and system prompt, no task material.
++    assert uploaded == {"meter.py", "nonet.py", "oomguard.py", "openclaw-transcript.cjs", "codex-unknown-model.json", "codex-unknown-model-prompt.md", "openhands_run.py", "oppy.ts"}
+     from hlb import config
+     assert {p.name for p in config.ADAPTERS.values()} == {"responses-bridge.cjs"} and all(p.parent == envmod.DATA for p in config.ADAPTERS.values())
+     # Kept builds (config.adapter_bundle) go up the same way: only bridge bundles live there.

@@ -1,0 +1,159 @@
+"""Run the same scripted tool calls through pi and oppy (Docker, Linux) and compare what the model sees.
+
+usage: python tests/scenarios.py [scenario ...]
+
+Each scenario: a script of assistant turns for tests/mock_llm.py, optional setup and post-check shell run
+in the same container, and checks on the tool results each harness returned. Prints a table and writes
+tests/out/<scenario>/<harness>/ (recorded requests, pi's json output, post-check output).
+"""
+import json
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests" / "out"
+IMAGE = "oppy-test"
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg=="
+
+
+def bash(command, timeout=None):
+    args = {"command": command}
+    if timeout is not None:
+        args["timeout"] = timeout
+    return {"name": "bash", "arguments": args}
+
+
+SCENARIOS = {
+    # a server started with & and no redirect, then used in a later call, then checked after the agent exits
+    "bg_server_no_redirect": dict(
+        turns=[{"tool_calls": [bash("python3 -m http.server 8000 &\nsleep 1; echo started")]},
+               {"tool_calls": [bash("curl -s -o /dev/null -w '%{http_code}' localhost:8000; echo")]},
+               {"content": "done"}],
+        post="sleep 1; curl -s -o /dev/null -w 'after-exit:%{http_code}' localhost:8000 || echo after-exit:DEAD"),
+    # a command that times out after starting a background server: the server must survive
+    "timeout_keeps_bg": dict(
+        turns=[{"tool_calls": [bash("nohup python3 -m http.server 8001 > /tmp/s.log 2>&1 &\nsleep 60", timeout=3)]},
+               {"tool_calls": [bash("curl -s -o /dev/null -w '%{http_code}' localhost:8001; echo")]},
+               {"content": "done"}],
+        post="curl -s -o /dev/null -w 'after-exit:%{http_code}' localhost:8001 || echo after-exit:DEAD"),
+    # no timeout given: oppy stops it at its default (OPPY_BASH_TIMEOUT=5 here), pi waits until the run is killed
+    "hang_no_timeout": dict(
+        turns=[{"tool_calls": [bash("echo begin; sleep 400")]}, {"content": "done"}],
+        env={"OPPY_BASH_TIMEOUT": "5"}, run_timeout=25),
+    # long output: an error near the start and one at the end
+    "long_output": dict(
+        turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
+               {"content": "done"}]),
+    "progress_bar": dict(
+        turns=[{"tool_calls": [bash("for i in $(seq 1 200); do printf '\\rdownloading %d%%' $i; done; printf '\\nfinished\\n'")]},
+               {"content": "done"}]),
+    "image_read": dict(
+        setup=f"echo {PNG} | base64 -d > /app/chart.png",
+        turns=[{"tool_calls": [{"name": "read", "arguments": {"path": "/app/chart.png"}}]}, {"content": "done"}]),
+    "multi_edit": dict(
+        setup="printf 'def add(a, b):\\n    return a - b\\n\\n\\ndef mul(a, b):\\n    return a + b\\n' > /app/m.py",
+        turns=[{"tool_calls": [{"name": "edit", "arguments": {"path": "/app/m.py", "edits": [
+            {"oldText": "return a - b", "newText": "return a + b"}, {"oldText": "return a + b\n", "newText": "return a * b\n"}]}}]},
+               {"tool_calls": [{"name": "edit", "arguments": {"path": "/app/m.py", "edits": [
+                   {"oldText": "    return a - b", "newText": "    return a + b"}, {"oldText": "    return a + b\n", "newText": "    return a * b\n"}]}}]},
+               {"content": "done"}],
+        post="cat /app/m.py"),
+    # argument names other harnesses use
+    "aliases": dict(
+        setup="printf 'x = 1\\n' > /app/a.py",
+        turns=[{"tool_calls": [{"name": "read", "arguments": {"file_path": "/app/a.py"}}]},
+               {"tool_calls": [{"name": "edit", "arguments": {"file_path": "/app/a.py", "old_string": "x = 1", "new_string": "x = 2"}}]},
+               {"tool_calls": [{"name": "bash", "arguments": {"cmd": "cat /app/a.py"}}]},
+               {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 0.1; echo ok", "timeoutSeconds": 10}}]},
+               {"content": "done"}]),
+    "missing_arg": dict(
+        turns=[{"tool_calls": [{"name": "read", "arguments": {"pathh": "/app/x"}}]},
+               {"tool_calls": [{"name": "bash", "arguments": {}}]}, {"content": "done"}]),
+    # the task names a file; the model kills "its" server with pkill -f: the agent must survive
+    "self_kill": dict(
+        task="Write server.py and run it.",
+        turns=[{"tool_calls": [bash("pkill -9 -f server.py; echo survived")]}, {"content": "done"}]),
+    "write": dict(
+        turns=[{"tool_calls": [{"name": "write", "arguments": {"path": "/app/new/f.txt", "content": "a\nb\n"}}]}, {"content": "done"}],
+        post="cat /app/new/f.txt"),
+}
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def run(name, harness, sc):
+    out = OUT / name / harness
+    subprocess.run(["rm", "-rf", str(out)])
+    out.mkdir(parents=True)
+    (out / "script.json").write_text(json.dumps(sc["turns"]))
+    port = free_port()
+    mock = subprocess.Popen([sys.executable, str(ROOT / "tests" / "mock_llm.py"), str(port), str(out / "script.json"), str(out / "requests")])
+    time.sleep(0.5)
+    models = {"providers": {"mock": {"baseUrl": f"http://host.docker.internal:{port}/v1", "apiKey": "MOCK_KEY", "api": "openai-completions",
+                                     "models": [{"id": "mock", "contextWindow": 200000, "maxTokens": 8000, "input": ["text"],
+                                                 "compat": {"supportsDeveloperRole": False}}]}}}
+    (out / "agent").mkdir()
+    (out / "agent" / "models.json").write_text(json.dumps(models))
+    ext = "-e /oppy/extension/oppy.ts " if harness == "oppy" else ""
+    env = " ".join(f"{k}={v}" for k, v in sc.get("env", {}).items())
+    task = sc.get("task", "Do the task.")
+    # As Harbor runs them: Pi's adapter puts the task text in the shell command (bash -c "... pi ... '<task>'");
+    # oppy_harbor passes it in an environment variable, so no shell's command line holds it.
+    task_arg = shlex.quote(task) if harness == "pi" else '"$TASK"'
+    script = (
+        f"{sc.get('setup', 'true')}; "
+        f"start=$(date +%s.%N); {env} PI_CODING_AGENT_DIR=/agent MOCK_KEY=x "
+        f"pi --print --mode json --provider mock --model mock {ext}-- {task_arg} > /out/pi.jsonl 2>/out/pi.err; "
+        f"echo \"pi_exit=$? seconds=$(echo \"$(date +%s.%N) - $start\" | bc 2>/dev/null || python3 -c \"print(round($(date +%s.%N)-$start,1))\")\" > /out/status; "
+        f"({sc.get('post', 'true')}) > /out/post.txt 2>&1"
+    )
+    # the task goes in through the environment, as oppy_harbor passes it, so no wrapper shell's command line holds it
+    name_ = f"oppy-sc-{port}"
+    killer = subprocess.Popen(["bash", "-c", f"sleep {sc.get('run_timeout', 60)}; docker kill {name_} >/dev/null 2>&1"])
+    subprocess.run(["docker", "run", "--rm", "--init", "--name", name_, "--add-host=host.docker.internal:host-gateway", "-e", f"TASK={task}",
+                    "-v", f"{ROOT}:/oppy:ro", "-v", f"{out}:/out", "-v", f"{out / 'agent'}:/agent",
+                    IMAGE, "bash", "-c", script], capture_output=True, text=True, timeout=sc.get("run_timeout", 60) + 60)
+    mock.terminate()
+    killer.kill()
+    reqs = sorted((out / "requests").glob("req-*.json"))
+    tool_results = []
+    if reqs:
+        last = json.loads(reqs[-1].read_text())
+        tool_results = [m.get("content") for m in last["messages"] if m.get("role") == "tool"]
+        # images may come in a user message after the tool result
+        tool_results += [m.get("content") for m in last["messages"][1:] if m.get("role") == "user" and isinstance(m.get("content"), list)]
+    first = json.loads(reqs[0].read_text()) if reqs else {}
+    return dict(status=(out / "status").read_text().strip() if (out / "status").exists() else "?",
+                post=(out / "post.txt").read_text().strip() if (out / "post.txt").exists() else "",
+                tool_results=tool_results, first_request=first, n_requests=len(reqs))
+
+
+def show(value, n=900):
+    text = value if isinstance(value, str) else json.dumps(value)
+    return text if len(text) <= n else text[: n // 2] + f" …[{len(text) - n} chars]… " + text[-n // 2:]
+
+
+def main():
+    names = sys.argv[1:] or list(SCENARIOS)
+    for name in names:
+        print(f"\n===== {name}")
+        for harness in ("pi", "oppy"):
+            r = run(name, harness, SCENARIOS[name])
+            print(f"--- {harness}: {r['status']} requests={r['n_requests']} post={r['post']!r}")
+            for i, t in enumerate(r["tool_results"]):
+                print(f"  result {i}: {show(t)}")
+
+
+if __name__ == "__main__":
+    main()

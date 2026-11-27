@@ -1,0 +1,58 @@
+{
+  "jobs_dir": "tests/harbor/jobs",
+  "n_attempts": 2,
+  "n_concurrent_trials": 4,
+  "agent_timeout_multiplier": 1.0,
+  "environment": {
+    "type": "docker"
+  },
+  "datasets": [
+    {
+      "path": "/Users/younesbelkada/Work/harness-eval/tasks/tblite-verified",
+      "task_names": [
+        "broken-python",
+        "jq-data-processing",
+        "log-summary",
+        "pandas-etl",
+        "jsonl-aggregator",
+        "todos-api",
+        "iot-device-registration-server",
+        "schedule-vacation",
+        "sympy-bug-fix",
+        "fix-js-network-controller"
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "import_path": "oppy_harbor:PiLocked",
+      "model_name": "openai/qwen3.5-9b",
+      "kwargs": {
+        "model_api": "openai-completions",
+        "version": "1.2.0"
+      },
+      "env": {
+        "OPENAI_BASE_URL": "http://host.docker.internal:8090/v1",
+        "OPENAI_API_KEY": "local",
+        "HLB_CONTEXT_WINDOW": "65536",
+        "HLB_MAX_OUTPUT_TOKENS": "16384",
+        "HLB_INPUT_MODALITIES": "text"
+      }
+    },
+    {
+      "import_path": "oppy_harbor:Oppy",
+      "model_name": "openai/qwen3.5-9b",
+      "kwargs": {
+        "model_api": "openai-completions",
+        "version": "1.2.0"
+      },
+      "env": {
+        "OPENAI_BASE_URL": "http://host.docker.internal:8090/v1",
+        "OPENAI_API_KEY": "local",
+        "HLB_CONTEXT_WINDOW": "65536",
+        "HLB_MAX_OUTPUT_TOKENS": "16384",
+        "HLB_INPUT_MODALITIES": "text"
+      }
+    }
+  ]
+}
