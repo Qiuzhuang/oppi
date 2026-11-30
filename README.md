@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/oppi-logo.svg" alt="oppi logo" width="160"></p>
+
 # oppi
 
 oppi is [Pi](https://github.com/earendil-works/pi) 1.2.0 plus one Pi extension (`extension/oppi.ts`). The extension

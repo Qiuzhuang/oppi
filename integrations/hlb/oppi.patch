@@ -206,7 +206,7 @@ index ce2152d..f43ed07 100644
      "context_window": {
        "given": true,
 diff --git a/hlb/data/harnesses.json b/hlb/data/harnesses.json
-index 54afd88..ed85a72 100644
+index 54afd88..55e3e16 100644
 --- a/hlb/data/harnesses.json
 +++ b/hlb/data/harnesses.json
 @@ -15,6 +15,7 @@
@@ -224,7 +224,7 @@ index 54afd88..ed85a72 100644
 +    "oppi": {
 +      "display": "oppi",
 +      "vendor": "Hugging Face",
-+      "color": "#7C3AED", "logo": "pi.svg",
++      "color": "#7C3AED", "logo": "oppi.svg",
 +      "version": "1.2.0",
 +      "released": false,
 +      "lens": null,
@@ -714,6 +714,13 @@ index 3989144..3a35b89 100644
      "opencode": _opencode,
      "hermes": _hermes,
      "mini-swe-agent": _mini_swe_agent,
+diff --git a/space/static/logos/oppi.svg b/space/static/logos/oppi.svg
+new file mode 100644
+index 0000000..b6df708
+--- /dev/null
++++ b/space/static/logos/oppi.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800"><rect x="88" y="108" width="640" height="640" rx="96" fill="#232323"/><rect x="64" y="64" width="640" height="640" rx="96" fill="#FFD21E" stroke="#232323" stroke-width="28"/><g transform="translate(384 384) scale(.78) translate(-400 -400)"><g transform="translate(26 26)"><path fill="#232323" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#232323" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#232323" d="M517.36 400H634.72V634.72H517.36Z"/></g><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></g></svg>
 diff --git a/tests/test_harness_commands.py b/tests/test_harness_commands.py
 index f717e98..e95bdc6 100644
 --- a/tests/test_harness_commands.py
