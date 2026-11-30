@@ -36,6 +36,19 @@ cd lock && npm ci --ignore-scripts && cd ..     # Pi 1.2.0 from the leaderboard'
 bin/oppi --print "fix the failing test"         # any pi flag works; it is pi --extension extension/oppi.ts
 ```
 
+### As a Pi package
+
+oppi is also a Pi package (`package.json`, `pi.extensions`), so an existing Pi install can load it:
+
+```bash
+pi -e git:github.com/huggingface/oppy           # one run, nothing saved
+pi install --local git:github.com/huggingface/oppy@v0.1.0   # this project only (.pi/settings.json)
+pi install npm:@huggingface/oppi@0.1.0          # once published: npm publish --access public
+```
+
+oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` changes every Pi session;
+prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
+
 Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000),
 `OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`).
 
