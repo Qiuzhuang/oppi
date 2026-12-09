@@ -78,6 +78,20 @@ SCENARIOS = {
     "self_kill": dict(
         task="Write server.py and run it.",
         turns=[{"tool_calls": [bash("pkill -9 -f server.py; echo survived")]}, {"content": "done"}]),
+    # oldText with the wrong indentation, one that matches, one absent: oppi names every miss and shows the closest lines
+    "edit_hint": dict(
+        setup="printf 'def f(x):\\n    if x:\\n        return 1\\n    return 2\\n' > /app/m.py",
+        turns=[{"tool_calls": [{"name": "edit", "arguments": {"path": "/app/m.py", "edits": [
+            {"oldText": "if x:\n    return 1", "newText": "if x:\n    return 10"}, {"oldText": "return 2", "newText": "return 20"},
+            {"oldText": "zzz qqq", "newText": "y"}]}}]},
+               {"content": "done"}],
+        post="cat /app/m.py"),
+    # eight 10 KB outputs with pruning on at a low threshold: old ones become notes with a path, the full text is on disk
+    "prune": dict(
+        turns=[{"tool_calls": [bash(f"seq -f 'line %g xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' 1 150 # {i}")]} for i in range(8)]
+              + [{"content": "done"}],
+        env={"OPPI_PRUNE_AT_TOKENS": "3000", "OPPI_PRUNE_STEP_TOKENS": "6000", "OPPI_PRUNE_KEEP_RECENT": "2", "OPPI_PRUNE_MIN_CHARS": "2000"},
+        post="ls /tmp/oppi-output | grep -c pruned- || true"),
     "write": dict(
         turns=[{"tool_calls": [{"name": "write", "arguments": {"path": "/app/new/f.txt", "content": "a\nb\n"}}]}, {"content": "done"}],
         post="cat /app/new/f.txt"),

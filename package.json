@@ -1,6 +1,6 @@
 {
   "name": "@huggingface/oppi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pi with tools and a system prompt reworked from Harness Leaderboard trajectory findings",
   "repository": { "type": "git", "url": "git+https://github.com/huggingface/oppy.git" },
   "keywords": ["pi-package", "pi-extension", "coding-agent"],

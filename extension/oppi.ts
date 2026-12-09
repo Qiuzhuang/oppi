@@ -10,17 +10,22 @@
  *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
  *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
  *   read   Pi's read, but an image result names its file.
- *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
+ *   edit   Pi's multi-edit, but the result shows the new lines with their line numbers (no bare
+ *          "success"); a failed call names every edit not found, with the closest lines in the file.
  *   write  Pi's write, but the result says what was written.
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
  *
+ *   context  optional pruning of old long tool outputs (off by default; see PRUNE_AT_TOKENS).
+ *   git    a fallback identity when none is configured.
+ *
  * Settings (environment): OPPI_BASH_TIMEOUT (seconds, default 300), OPPI_MAX_OUTPUT_CHARS (default
- * 12000), OPPI_OUTPUT_DIR (default /tmp/oppi-output).
+ * 12000), OPPI_OUTPUT_DIR (default /tmp/oppi-output), OPPI_EDIT_SNIPPET_CHARS (default 800),
+ * OPPI_PRUNE_AT_TOKENS (default 0: off), OPPI_PRUNE_STEP_TOKENS, OPPI_PRUNE_MIN_CHARS, OPPI_PRUNE_KEEP_RECENT.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import {
 	createEditToolDefinition,
 	createReadToolDefinition,
@@ -38,7 +43,19 @@ const MAX_TIMEOUT_S = 24 * 3600;
 const MAX_OUTPUT_CHARS = num("OPPI_MAX_OUTPUT_CHARS", 12_000);
 const OUTPUT_DIR = process.env.OPPI_OUTPUT_DIR || "/tmp/oppi-output";
 const KILL_GRACE_MS = 2_000;
-const EDIT_SNIPPET_CHARS = 3_000;
+const EDIT_SNIPPET_CHARS = num("OPPI_EDIT_SNIPPET_CHARS", 800);
+// Context pruning: once the conversation passes PRUNE_AT_TOKENS (estimated), tool results over
+// PRUNE_MIN_CHARS that are older than the last PRUNE_KEEP_RECENT results become a short note that
+// points to the full text on disk. Pruning happens in steps (the next one only after the context has
+// grown PRUNE_STEP_TOKENS more), and a result once shortened stays shortened, so the prompt prefix,
+// and with it the provider's prompt cache, is stable between steps. Off by default (OPPI_PRUNE_AT_TOKENS=0):
+// each step makes the provider re-read the prompt after the first shortened result without its cache.
+// Replayed on oppi's leaderboard trajectories (deep-swe, at 60000/100000), it cuts input cost about 11% at
+// a 5x cached-input discount (GLM-5.3-Flash) but adds about 3% at a 33x discount (DeepSeek-V4.1-Flash).
+const PRUNE_AT_TOKENS = Number(process.env.OPPI_PRUNE_AT_TOKENS ?? 0);
+const PRUNE_STEP_TOKENS = num("OPPI_PRUNE_STEP_TOKENS", 100_000);
+const PRUNE_MIN_CHARS = num("OPPI_PRUNE_MIN_CHARS", 4_000);
+const PRUNE_KEEP_RECENT = num("OPPI_PRUNE_KEEP_RECENT", 10);
 
 // ---------------------------------------------------------------------------------------------
 // System prompt
@@ -50,12 +67,13 @@ export function systemPrompt(cwd: string, contextFiles: { path: string; content:
 
 Tools: bash, read, edit, write.
 - bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns and after you finish.
-- read: view a file (offset/limit for long ones) or an image.
+- Run tests and builds in the foreground, with a larger timeout if they need it, so you see their result. Only servers and daemons go in the background: nohup CMD > /tmp/NAME.log 2>&1 & .
+- read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices.
 - edit: exact-text replacements in one file; put several changes to a file in one call.
 - write: create or overwrite a file.
+- When calls do not depend on each other (reads, searches), make them together in one response.${PRUNE_AT_TOKENS > 0 ? "\n- Old long tool outputs may be shortened to a note saying where the full text is; read it again if you need it." : ""}
 
-Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`,
+Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions. Before you finish, reread the task and check that every requirement it states (names, signatures, files, formats, outputs) is met.`,
 	];
 	for (const file of contextFiles) parts.push(`Instructions from ${file.path}:\n${file.content}`);
 	parts.push(`Working directory: ${cwd}`);
@@ -204,6 +222,31 @@ async function stopForeground(pgid: number, exited: () => boolean): Promise<void
 
 let runCounter = 0;
 
+/**
+ * Environment for the model's shell commands. When git has no user identity, commits fail with
+ * "Author identity unknown", often on the leaderboard. A fallback identity goes in a
+ * global config file that includes the real one afterwards, so any identity the user, the system or
+ * the repository sets still wins. Computed once.
+ */
+let shellEnv: NodeJS.ProcessEnv | undefined;
+function shellEnvironment(): NodeJS.ProcessEnv {
+	if (shellEnv) return shellEnv;
+	shellEnv = process.env;
+	try {
+		const has = (key: string) => spawnSync("git", ["config", "--get", key], { encoding: "utf8", timeout: 5_000 }).stdout?.trim();
+		if (process.env.GIT_CONFIG_GLOBAL || process.env.GIT_AUTHOR_NAME || has("user.email") || has("user.name")) return shellEnv;
+		if (spawnSync("git", ["--version"], { timeout: 5_000 }).status !== 0) return shellEnv;
+		mkdirSync(OUTPUT_DIR, { recursive: true });
+		const file = join(OUTPUT_DIR, "gitconfig");
+		const home = process.env.HOME || "/root";
+		const real = [process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, "git", "config") : join(home, ".config", "git", "config"), join(home, ".gitconfig")];
+		const includes = real.map((path) => `[include]\n\tpath = ${path}\n`).join("");
+		writeFileSync(file, `[user]\n\tname = oppi\n\temail = oppi@localhost\n${includes}`);
+		shellEnv = { ...process.env, GIT_CONFIG_GLOBAL: file };
+	} catch {}
+	return shellEnv;
+}
+
 interface ShellRun {
 	exitCode: number | null;
 	signal: NodeJS.Signals | null;
@@ -221,7 +264,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const started = Date.now();
 	// stdout and stderr go to a file, not a pipe: a background job that keeps the descriptor can
 	// write to it forever without blocking this call or getting SIGPIPE when the call returns.
-	const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: process.env });
+	const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: shellEnvironment() });
 	closeSync(fd);
 	let exited = false;
 	let timedOut = false;
@@ -362,13 +405,129 @@ const editSchema = Type.Object({
 	edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
 });
 
+/**
+ * Pi's diff (- old, + new, 4 context lines, line numbers) cut to what the model does not already have:
+ * the new lines with their numbers and one line of context on each side. The removed lines are the
+ * model's own oldText. A gap between hunks is shown as "...".
+ */
+export function compactDiff(diff: string, limit = EDIT_SNIPPET_CHARS): string {
+	// Pi numbers context lines by the old file; renumber them by the new file, as the + lines are.
+	let shift = 0;
+	const lines = diff
+		.split("\n")
+		.filter((line) => line !== "")
+		.map((line) => {
+			const m = /^([ +-])(\s*)(\d+)( .*|)$/.exec(line);
+			if (!m) return line;
+			if (m[1] === "+") shift++;
+			else if (m[1] === "-") shift--;
+			else {
+				const renumbered = String(Number(m[3]) + shift);
+				return ` ${renumbered.padStart(m[2].length + m[3].length, " ")}${m[4]}`;
+			}
+			return line;
+		});
+	const kind = (line: string) => (line.startsWith("+") ? "+" : line.startsWith("-") ? "-" : " ");
+	const keep = lines.map((line, i) => {
+		const k = kind(line);
+		if (k === "+") return true;
+		if (k === "-") return false;
+		if (/^\s+\.\.\.\s*$/.test(line)) return false;
+		const near = (j: number) => j >= 0 && j < lines.length && kind(lines[j]) !== " ";
+		return near(i - 1) || near(i + 1);
+	});
+	const out: string[] = [];
+	let gap = false;
+	lines.forEach((line, i) => {
+		if (!keep[i]) {
+			gap = out.length > 0;
+			return;
+		}
+		if (gap && kind(line) !== "+" && out[out.length - 1] !== "...") out.push("...");
+		gap = false;
+		out.push(line);
+	});
+	let text = out.join("\n");
+	if (text.length > limit) {
+		const cut = text.lastIndexOf("\n", limit);
+		text = `${text.slice(0, cut > limit / 2 ? cut : limit)}\n[... cut; read the file to see the rest]`;
+	}
+	return text;
+}
+
+const lineKey = (line: string) => line.trim().replace(/\s+/g, " ");
+
+/**
+ * Why an edit's oldText was not found, and where the file has something close: the best window of
+ * lines by matching lines (whitespace ignored), shown with line numbers as the file has them.
+ */
+export function closestMatch(content: string, oldText: string, maxLines = 12): string | undefined {
+	const fileLines = content.split("\n");
+	const want = oldText.replace(/\n$/, "").split("\n");
+	const keys = want.map(lineKey);
+	const anchor = keys.findIndex((k) => k.length >= 3);
+	if (anchor === -1) return undefined;
+	let best = -1;
+	let bestScore = 0;
+	for (let i = 0; i < fileLines.length; i++) {
+		if (lineKey(fileLines[i]) !== keys[anchor]) continue;
+		const start = i - anchor;
+		let score = 0;
+		for (let j = 0; j < keys.length; j++) if (start + j >= 0 && start + j < fileLines.length && lineKey(fileLines[start + j]) === keys[j]) score++;
+		if (score > bestScore) [best, bestScore] = [start, score];
+	}
+	if (best === -1) {
+		// no line matches the anchor: look for the first line as a substring (a renamed or rewrapped line)
+		const needle = keys[anchor].slice(0, 40);
+		const at = fileLines.findIndex((line) => lineKey(line).includes(needle));
+		if (at === -1) return undefined;
+		best = Math.max(0, at - anchor);
+	}
+	const from = Math.max(0, best);
+	const to = Math.min(fileLines.length, from + Math.min(Math.max(want.length, 3), maxLines));
+	const width = String(to).length;
+	const shown = fileLines.slice(from, to).map((line, k) => `${String(from + k + 1).padStart(width, " ")}| ${line.replace(/\t/g, "→\t")}`);
+	const sameOnTrim = bestScore === keys.length && bestScore > 0;
+	const why = sameOnTrim ? "The same lines are there with different indentation or spacing" : `Closest lines (${bestScore}/${keys.length} lines match ignoring whitespace)`;
+	return `${why}, lines ${from + 1}-${to} (tabs shown as →):\n${shown.join("\n")}`;
+}
+
+const stripTrailing = (text: string) => text.replace(/[ \t]+$/gm, "");
+
+/**
+ * Pi's edit error, plus for every edit whose oldText is not in the file (Pi names only the first):
+ * which one, and the closest lines. Pi applies all edits or none, so the error also says the file is
+ * unchanged.
+ */
+function editFailure(error: unknown, params: any, cwd: string): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (!/Could not find/.test(message) || typeof params?.path !== "string" || !Array.isArray(params?.edits)) return message;
+	let content: string;
+	try {
+		const path = params.path.startsWith("~/") ? join(process.env.HOME || "", params.path.slice(2)) : params.path;
+		content = readFileSync(isAbsolute(path) ? path : resolve(cwd, path), "utf8").replace(/\r\n/g, "\n");
+	} catch {
+		return message;
+	}
+	const plain = stripTrailing(content);
+	const notes: string[] = [];
+	params.edits.forEach((edit: any, i: number) => {
+		const oldText = String(edit?.oldText ?? "").replace(/\r\n/g, "\n");
+		if (oldText && (content.includes(oldText) || plain.includes(stripTrailing(oldText)))) return;
+		const hint = oldText ? closestMatch(content, oldText) : undefined;
+		notes.push(`edits[${i}] not found.${hint ? ` ${hint}` : " No similar lines in the file; read it again."}`);
+	});
+	if (notes.length === 0) return message;
+	return `${message} No edit was applied; the file is unchanged.\n${notes.join("\n")}`;
+}
+
 function editTool(cwd: string) {
 	const base = createEditToolDefinition(cwd);
 	return {
 		...base,
 		parameters: editSchema,
 		description:
-			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the changed lines.",
+			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the new lines with their line numbers.",
 		prepareArguments: (args: unknown) => {
 			let out = alias(args, PATH_ALIASES) as Record<string, any>;
 			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;
@@ -378,12 +537,16 @@ function editTool(cwd: string) {
 			return requireArgs("edit", prepared, { path: "string", edits: "list of {oldText, newText}" }, ["path", "edits"]);
 		},
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
+			let result: any;
+			try {
+				result = await base.execute(id, params, abort, onUpdate, ctx);
+			} catch (error) {
+				throw new Error(editFailure(error, params, ctx?.cwd || cwd));
+			}
 			const diff: string = result.details?.diff ?? "";
-			let snippet = diff.length > EDIT_SNIPPET_CHARS ? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]` : diff;
-			snippet = snippet ? `\n${snippet}` : "";
+			const snippet = diff ? `\n${compactDiff(diff)}` : "";
 			const n = params.edits?.length ?? 1;
-			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). Changed lines (- old, + new):${snippet}` }] };
+			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). New lines:${snippet}` }] };
 		},
 	};
 }
@@ -403,7 +566,99 @@ function writeTool(cwd: string) {
 	};
 }
 
+// ---------------------------------------------------------------------------------------------
+// Context pruning
+// ---------------------------------------------------------------------------------------------
+
+/** Characters the model sees for one message: text, reasoning and tool-call arguments (not `details`). */
+function messageChars(message: any): number {
+	const content = message?.content;
+	if (typeof content === "string") return content.length;
+	if (!Array.isArray(content)) return 0;
+	let n = 0;
+	for (const block of content) {
+		if (block?.type === "text") n += block.text?.length ?? 0;
+		else if (block?.type === "thinking") n += block.thinking?.length ?? 0;
+		else if (block?.type === "toolCall") n += JSON.stringify(block.arguments ?? {}).length;
+		else if (block?.type === "image") n += 4_000; // a rough share; images are never pruned
+	}
+	return n;
+}
+
+const estimateTokens = (messages: any[]) => Math.ceil(messages.reduce((n, m) => n + messageChars(m), 0) / 4);
+
+function describeCall(call: { name?: string; arguments?: any } | undefined): string {
+	if (!call) return "tool";
+	const args = call.arguments ?? {};
+	if (call.name === "bash" && typeof args.command === "string") {
+		const command = args.command.replace(/\s+/g, " ").trim();
+		return `bash \`${command.length > 100 ? `${command.slice(0, 100)}…` : command}\``;
+	}
+	if (typeof args.path === "string") return `${call.name} ${args.path}`;
+	return call.name ?? "tool";
+}
+
+export class ContextPruner {
+	private notes = new Map<string, string>();
+	private nextAt: number;
+	private saved = 0;
+
+	constructor(
+		private atTokens = PRUNE_AT_TOKENS,
+		private stepTokens = PRUNE_STEP_TOKENS,
+		private minChars = PRUNE_MIN_CHARS,
+		private keepRecent = PRUNE_KEEP_RECENT,
+		private dir = OUTPUT_DIR,
+	) {
+		this.nextAt = atTokens;
+	}
+
+	private apply(messages: any[]): any[] {
+		if (this.notes.size === 0) return messages;
+		return messages.map((m) => (m?.role === "toolResult" && this.notes.has(m.toolCallId) ? { ...m, content: [{ type: "text", text: this.notes.get(m.toolCallId) }] } : m));
+	}
+
+	private note(result: any, call: { name?: string; arguments?: any } | undefined, text: string): string {
+		mkdirSync(this.dir, { recursive: true });
+		const file = join(this.dir, `pruned-${process.pid}-${++this.saved}.txt`);
+		writeFileSync(file, text);
+		const lines = countLines(text);
+		let tail = text.replace(/\n+$/, "").split("\n").slice(-3).join("\n");
+		if (tail.length > 300) tail = `…${tail.slice(-300)}`;
+		return `[Output of ${describeCall(call)} (${text.length} chars, ${lines} lines) shortened to save context. Full text: ${file} (read it, or grep -n PATTERN ${file}). It ended with:\n${tail}]`;
+	}
+
+	/** The messages to send, or undefined when nothing changes. */
+	prune(messages: any[]): any[] | undefined {
+		if (!(this.atTokens > 0) || !Array.isArray(messages)) return undefined;
+		let current = this.apply(messages);
+		if (estimateTokens(current) >= this.nextAt) {
+			const calls = new Map<string, { name?: string; arguments?: any }>();
+			for (const m of current)
+				if (m?.role === "assistant" && Array.isArray(m.content))
+					for (const block of m.content) if (block?.type === "toolCall") calls.set(block.id, { name: block.name, arguments: block.arguments });
+			const results = current.filter((m) => m?.role === "toolResult");
+			for (const m of results.slice(0, Math.max(0, results.length - this.keepRecent))) {
+				if (this.notes.has(m.toolCallId) || !Array.isArray(m.content) || m.content.some((b: any) => b?.type !== "text")) continue;
+				const text = m.content.map((b: any) => b.text ?? "").join("\n");
+				if (text.length < this.minChars) continue;
+				try {
+					this.notes.set(m.toolCallId, this.note(m, calls.get(m.toolCallId), text));
+				} catch {}
+			}
+			current = this.apply(messages);
+			this.nextAt = Math.max(this.atTokens, estimateTokens(current) + this.stepTokens);
+		}
+		return this.notes.size ? current : undefined;
+	}
+}
+
 export default function oppi(pi: ExtensionAPI) {
+	const pruner = new ContextPruner();
+	pi.on("context", (event: any) => {
+		const messages = pruner.prune(event.messages);
+		return messages ? { messages } : undefined;
+	});
 	const cwd = process.cwd();
 	pi.registerTool(bashTool() as any);
 	pi.registerTool(readTool(cwd) as any);

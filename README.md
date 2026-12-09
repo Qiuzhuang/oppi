@@ -28,6 +28,23 @@ and the prompt.
 | Tools the model doesn't have (codex `apply_patch`) | Prompt says "you may have access to other custom tools" | The prompt lists exactly the four tools |
 | Streamed tool updates can blow the sandbox's 64 MiB output cap (the leaderboard's oh-my-pi note) | `tool_execution_update` events on every output chunk | No streamed updates |
 
+### v2 (0.2.0): fewer turns and less resent context
+
+From a second pass over oppi's own leaderboard runs. On the same tasks (DeepSeek-V4.1-Flash and GLM-5.3-Flash, both
+efforts) oppi cost about what Pi does on deep-swe but 19–31% more on terminal-bench, from more turns and longer
+contexts: each turn resends the whole history.
+
+| finding (oppi 0.1.0 trajectories) | oppi 0.2.0 |
+|---|---|
+| The prompt sent long jobs to the background (`nohup`), and tests and builds went there too, several times more often than with other harnesses: extra polling turns and misread empty logs | Tests and builds run in the foreground with a larger timeout; only servers and daemons go in the background |
+| More `cat`/`sed` reads per trial than Pi, whose prompt steers reads to its read tool | The prompt asks for the read tool and whole sections rather than many small slices |
+| About one tool call per model call: every independent read or search is its own turn | The prompt asks for independent calls in one response (Pi runs them in parallel) |
+| Edit results carried Pi's whole diff (removed lines, which are the model's own oldText, plus 4 context lines), resent on every later turn | The new lines with new-file line numbers and one context line, capped at 800 chars (`OPPI_EDIT_SNIPPET_CHARS`) |
+| Edits failed more often than with other harnesses, mostly on indentation; Pi names only the first missing edit, and each failure cost a few calls | Every missing edit is named, with the closest lines in the file and their line numbers, and the error says the file is unchanged |
+| Stated requirements missed in near-miss trials (passing most but not all tests) | The prompt asks to reread the task and check every stated requirement before finishing |
+| `git commit` failed often with "Author identity unknown" | When git has no identity, shell commands get a fallback one (`oppi <oppi@localhost>`) through a global config file that includes the real ones, so any configured identity still wins |
+| Old long tool outputs are a large share of the resent context in long trials | Optional pruning, off by default: old outputs over 4,000 chars become a note with the path of the full text, in steps so the prompt cache holds between them (`OPPI_PRUNE_AT_TOKENS`, `OPPI_PRUNE_STEP_TOKENS`, `OPPI_PRUNE_MIN_CHARS`, `OPPI_PRUNE_KEEP_RECENT`). Replayed on the trajectories it saves about 11% of input cost where cached input is 5x cheaper (GLM-5.3-Flash) and costs about 3% more where it is 33x cheaper (DeepSeek-V4.1-Flash), so it is left to the user |
+
 Kept from Pi: reasoning replay (never dropped), sessions and compaction, the read tool's limits and its
 text-only notice (`[Current model does not support images…]`), and the edit matching and errors.
 
@@ -52,7 +69,8 @@ oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` 
 prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
 
 Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000),
-`OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`).
+`OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`), `OPPI_EDIT_SNIPPET_CHARS` (default 800), and the pruning settings above
+(`OPPI_PRUNE_AT_TOKENS`, default 0: off; suggested 60000 with `OPPI_PRUNE_STEP_TOKENS=100000`).
 
 ### Harbor
 
