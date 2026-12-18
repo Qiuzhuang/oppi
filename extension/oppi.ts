@@ -31,7 +31,7 @@ import {
 import { Type } from "typebox";
 
 // Local config file, like pi-fff's: <agentDir>/extensions/oppi.json. Environment wins over the file, the file over the defaults.
-// Keys: bashTimeoutSecs (number), maxOutputChars (number), outputDir (string).
+// Keys: bashTimeoutSecs (number), maxOutputChars (number), outputDir (string), fffRead (bool), fffPath (string).
 const oppiConfig: Record<string, unknown> = (() => {
 	try {
 		const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -53,9 +53,9 @@ const OUTPUT_DIR = (process.env.OPPI_OUTPUT_DIR || (oppiConfig.outputDir as stri
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
-// fff path resolution for read: on by default; disable with OPPI_FFF_READ=0.
-const FFF_PATH = process.env.OPPI_FFF_PATH || "/home/lian/.pi/agent/npm/node_modules/pi-fff/index.ts";
-const FFF_READ = process.env.OPPI_FFF_READ !== "0";
+// fff path resolution for read: on by default; disable with "fffRead": false or OPPI_FFF_READ=0.
+const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || "/home/lian/.pi/agent/npm/node_modules/pi-fff/index.ts";
+const FFF_READ = process.env.OPPI_FFF_READ !== "0" && oppiConfig.fffRead !== false;
 let fffRuntime: any = null;
 async function fffResolvePath(query: string): Promise<string | null> {
 	try {
