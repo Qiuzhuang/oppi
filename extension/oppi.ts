@@ -40,6 +40,23 @@ const OUTPUT_DIR = process.env.OPPI_OUTPUT_DIR || "/tmp/oppi-output";
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
+// fff path resolution for read: on by default; disable with OPPI_FFF_READ=0.
+const FFF_PATH = process.env.OPPI_FFF_PATH || "/home/lian/.pi/agent/npm/node_modules/pi-fff/index.ts";
+const FFF_READ = process.env.OPPI_FFF_READ !== "0";
+let fffRuntime: any = null;
+async function fffResolvePath(query: string): Promise<string | null> {
+	try {
+		if (!fffRuntime) {
+			const mod = await import(FFF_PATH);
+			fffRuntime = new mod.FffRuntime(process.cwd());
+		}
+		const res = await fffRuntime.resolvePath(query, { allowDirectory: false, limit: 8 });
+		return res.match({ ok: (r: any) => r.absolutePath as string, err: () => null });
+	} catch {
+		return null;
+	}
+}
+
 // ---------------------------------------------------------------------------------------------
 // System prompt
 // ---------------------------------------------------------------------------------------------
@@ -346,10 +363,12 @@ function readTool(cwd: string) {
 		prepareArguments: (args: unknown) =>
 			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const result = await base.execute(id, params, abort, onUpdate, ctx);
+			const resolved = FFF_READ && typeof params.path === "string" ? await fffResolvePath(params.path) : null;
+			const p = resolved ? { ...params, path: resolved } : params;
+			const result = await base.execute(id, p, abort, onUpdate, ctx);
 			const content = result.content.map((block: any) =>
 				block.type === "text" && block.text.startsWith("Read image file [")
-					? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${params.path} [`) }
+					? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${p.path} [`) }
 					: block,
 			);
 			return { ...result, content };
