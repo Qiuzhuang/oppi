@@ -54,7 +54,8 @@ const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
 // fff path resolution for read: on by default; disable with "fffRead": false or OPPI_FFF_READ=0.
-const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || "/home/lian/.pi/agent/npm/node_modules/pi-fff/index.ts";
+// The package root only exports the extension default, so FffRuntime comes from the src submodule.
+const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || "/home/lian/.pi/agent/npm/node_modules/pi-fff/src/fff.ts";
 const FFF_READ = process.env.OPPI_FFF_READ !== "0" && oppiConfig.fffRead !== false;
 let fffRuntime: any = null;
 async function fffResolvePath(query: string): Promise<string | null> {
@@ -64,8 +65,17 @@ async function fffResolvePath(query: string): Promise<string | null> {
 			fffRuntime = new mod.FffRuntime(process.cwd());
 		}
 		const res = await fffRuntime.resolvePath(query, { allowDirectory: false, limit: 8 });
-		return res.match({ ok: (r: any) => r.absolutePath as string, err: () => null });
-	} catch {
+		const out = res.match({
+			ok: (r: any) => r.absolutePath as string,
+			err: (e: any) => {
+				if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff resolve err: ${e?.constructor?.name}: ${e?.message ?? e}`);
+				return null;
+			},
+		});
+		if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff resolve ${JSON.stringify(query)} -> ${out ?? "null"}`);
+		return out;
+	} catch (e: any) {
+		if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff error: ${e?.message ?? e}`);
 		return null;
 	}
 }
