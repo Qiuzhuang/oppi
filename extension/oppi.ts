@@ -20,6 +20,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	createEditToolDefinition,
@@ -29,14 +30,26 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const num = (name: string, fallback: number) => {
-	const value = Number(process.env[name]);
+// Local config file, like pi-fff's: <agentDir>/extensions/oppi.json. Environment wins over the file, the file over the defaults.
+// Keys: bashTimeoutSecs (number), maxOutputChars (number), outputDir (string).
+const oppiConfig: Record<string, unknown> = (() => {
+	try {
+		const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+		return JSON.parse(readFileSync(join(agentDir, "extensions", "oppi.json"), "utf8")) as Record<string, unknown>;
+	} catch {
+		return {};
+	}
+})();
+const num = (name: string, key: string, fallback: number) => {
+	const raw = process.env[name] ?? oppiConfig[key];
+	if (raw == null) return fallback;
+	const value = Number(raw);
 	return Number.isFinite(value) && value > 0 ? value : fallback;
 };
-const DEFAULT_TIMEOUT_S = num("OPPI_BASH_TIMEOUT", 300);
+const DEFAULT_TIMEOUT_S = num("OPPI_BASH_TIMEOUT", "bashTimeoutSecs", 300);
 const MAX_TIMEOUT_S = 24 * 3600;
-const MAX_OUTPUT_CHARS = num("OPPI_MAX_OUTPUT_CHARS", 12_000);
-const OUTPUT_DIR = process.env.OPPI_OUTPUT_DIR || "/tmp/oppi-output";
+const MAX_OUTPUT_CHARS = num("OPPI_MAX_OUTPUT_CHARS", "maxOutputChars", 12_000);
+const OUTPUT_DIR = (process.env.OPPI_OUTPUT_DIR || (oppiConfig.outputDir as string) || "/tmp/oppi-output");
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
