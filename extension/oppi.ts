@@ -10,14 +10,21 @@
  *          die of SIGPIPE, and the file is read with a bound (head and tail chunks for big outputs);
  *          long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the full output saved
  *          and a `sed -n` hint; carriage-return progress bars are collapsed.
- *   read   Pi's read, but an image result names its file.
+ *   read   Pi's read, but an image result names its file, and an approximate path is resolved
+ *          through pi-fff first. A fuzzy pick adds a note to the result, so a wrong pick is
+ *          visible. Exact paths cost nothing.
  *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
  *   write  Pi's write, but the result says what was written.
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
  *
- * Settings (environment): OPPI_BASH_TIMEOUT (seconds, default 300), OPPI_MAX_OUTPUT_CHARS (default
- * 12000), OPPI_OUTPUT_DIR (default /tmp/oppi-output).
+ * Settings: <agentDir>/extensions/oppi.json, with environment variables winning over the file.
+ *   bashTimeoutSecs / OPPI_BASH_TIMEOUT   seconds before a command is stopped (default 300)
+ *   maxOutputChars / OPPI_MAX_OUTPUT_CHARS  output chars kept in the result (default 12000)
+ *   outputDir / OPPI_OUTPUT_DIR            where full output files go (default /tmp/oppi-output)
+ *   fffRead / OPPI_FFF_READ=0              fuzzy-path read (default on)
+ *   fffPath / OPPI_FFF_PATH                pi-fff module (default <agentDir>/npm/node_modules/pi-fff/src/fff.ts)
+ *   OPPI_FFF_DEBUG=1                       log fff resolutions and errors to stderr
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
@@ -51,13 +58,17 @@ const num = (name: string, key: string, fallback: number) => {
 const DEFAULT_TIMEOUT_S = num("OPPI_BASH_TIMEOUT", "bashTimeoutSecs", 300);
 const MAX_TIMEOUT_S = 24 * 3600;
 const MAX_OUTPUT_CHARS = num("OPPI_MAX_OUTPUT_CHARS", "maxOutputChars", 12_000);
-const OUTPUT_DIR = (process.env.OPPI_OUTPUT_DIR || (oppiConfig.outputDir as string) || "/tmp/oppi-output");
+const str = (name: string, key: string, fallback: string) => {
+	const raw = process.env[name] ?? oppiConfig[key];
+	return typeof raw === "string" && raw !== "" ? raw : fallback;
+};
+const OUTPUT_DIR = str("OPPI_OUTPUT_DIR", "outputDir", "/tmp/oppi-output");
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
 // fff path resolution for read: on by default; disable with "fffRead": false or OPPI_FFF_READ=0.
 // The package root only exports the extension default, so FffRuntime comes from the src submodule.
-const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || join(AGENT_DIR, "npm", "node_modules", "pi-fff", "src", "fff.ts");
+const FFF_PATH = str("OPPI_FFF_PATH", "fffPath", join(AGENT_DIR, "npm", "node_modules", "pi-fff", "src", "fff.ts"));
 const FFF_READ = process.env.OPPI_FFF_READ !== "0" && oppiConfig.fffRead !== false;
 // One runtime per working directory: the finder is built for the runtime's cwd, so a runtime cached
 // from another directory would resolve against the wrong tree.
@@ -106,7 +117,7 @@ export function systemPrompt(cwd: string, contextFiles: { path: string; content:
 
 Tools: bash, read, edit, write.
 - bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & . They keep running after the call returns and after you finish.
+- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
 - read: view a file (offset/limit for long ones) or an image.
 - edit: exact-text replacements in one file; put several changes to a file in one call.
 - write: create or overwrite a file.
@@ -437,12 +448,12 @@ function shapeOutput(outputFile: string, size: number): { text: string; truncate
 	return { text: joinHeadTail(headText, tailText, size, totalLines, fullOutputPath), truncated: true, fullOutputPath };
 }
 
-/** Delete .full.log snapshots older than a week, so /tmp does not fill up. */
+/** Delete output snapshots older than a week, so /tmp does not fill up. */
 function cleanOldFullLogs(): void {
 	try {
 		const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
 		for (const entry of readdirSync(OUTPUT_DIR)) {
-			if (!entry.endsWith(".full.log")) continue;
+			if (!entry.endsWith(".log")) continue;
 			try {
 				if (statSync(join(OUTPUT_DIR, entry)).mtimeMs < cutoff) unlinkSync(join(OUTPUT_DIR, entry));
 			} catch {}
