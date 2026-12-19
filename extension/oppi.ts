@@ -7,8 +7,9 @@
  *   bash   default timeout, stated in the tool description and in the result; on timeout only the
  *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
  *          running; output goes to a file, so a chatty background job can neither block the call nor
- *          die of SIGPIPE; long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the
- *          full output saved and a `sed -n` hint; carriage-return progress bars are collapsed.
+ *          die of SIGPIPE, and the file is read with a bound (head and tail chunks for big outputs);
+ *          long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the full output saved
+ *          and a `sed -n` hint; carriage-return progress bars are collapsed.
  *   read   Pi's read, but an image result names its file.
  *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
  *   write  Pi's write, but the result says what was written.
@@ -32,10 +33,11 @@ import { Type } from "typebox";
 
 // Local config file, like pi-fff's: <agentDir>/extensions/oppi.json. Environment wins over the file, the file over the defaults.
 // Keys: bashTimeoutSecs (number), maxOutputChars (number), outputDir (string), fffRead (bool), fffPath (string).
+const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
 const oppiConfig: Record<string, unknown> = (() => {
 	try {
-		const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-		return JSON.parse(readFileSync(join(agentDir, "extensions", "oppi.json"), "utf8")) as Record<string, unknown>;
+		return JSON.parse(readFileSync(join(AGENT_DIR, "extensions", "oppi.json"), "utf8")) as Record<string, unknown>;
 	} catch {
 		return {};
 	}
@@ -55,17 +57,30 @@ const EDIT_SNIPPET_CHARS = 3_000;
 
 // fff path resolution for read: on by default; disable with "fffRead": false or OPPI_FFF_READ=0.
 // The package root only exports the extension default, so FffRuntime comes from the src submodule.
-const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || "/home/lian/.pi/agent/npm/node_modules/pi-fff/src/fff.ts";
+const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || join(AGENT_DIR, "npm", "node_modules", "pi-fff", "src", "fff.ts");
 const FFF_READ = process.env.OPPI_FFF_READ !== "0" && oppiConfig.fffRead !== false;
-let fffRuntime: any = null;
+// One runtime per working directory: the finder is built for the runtime's cwd, so a runtime cached
+// from another directory would resolve against the wrong tree.
+const fffRuntimes = new Map<string, any>();
+let fffLoadFailed = false;
 // Returns the resolved path plus whether the hit was a fuzzy pick (exact hits carry no candidates).
-async function fffResolvePath(query: string): Promise<{ path: string; fuzzy: boolean } | null> {
+async function fffResolvePath(query: string, cwd: string): Promise<{ path: string; fuzzy: boolean } | null> {
 	try {
-		if (!fffRuntime) {
-			const mod = await import(FFF_PATH);
-			fffRuntime = new mod.FffRuntime(process.cwd());
+		let runtime = fffRuntimes.get(cwd);
+		if (!runtime) {
+			try {
+				const mod = await import(FFF_PATH);
+				runtime = new mod.FffRuntime(cwd);
+				fffRuntimes.set(cwd, runtime);
+			} catch (e: any) {
+				if (!fffLoadFailed) {
+					fffLoadFailed = true;
+					console.error(`[oppi] fff unavailable at ${FFF_PATH} (${e?.message ?? e}); fuzzy read resolution is off.`);
+				}
+				return null;
+			}
 		}
-		const res = await fffRuntime.resolvePath(query, { allowDirectory: false, limit: 8 });
+		const res = await runtime.resolvePath(query, { allowDirectory: false, limit: 8 });
 		const out = res.match({
 			ok: (r: any) => ({ path: r.absolutePath as string, fuzzy: (r.candidates?.length ?? 0) > 0 }),
 			err: (e: any) => {
@@ -191,6 +206,7 @@ export function truncateMiddle(text: string, limit: number, fullPath?: string): 
 // ---------------------------------------------------------------------------------------------
 
 const SIGINT_BIT = 1n << 1n; // signal 2 -> bit 1 of the SigIgn mask
+const SIGQUIT_BIT = 1n << 2n; // signal 3 -> bit 2 of the SigIgn mask
 
 /** Pids in process group `pgid` (Linux: /proc; elsewhere: ps). */
 function groupMembers(pgid: number): number[] {
@@ -216,13 +232,17 @@ function groupMembers(pgid: number): number[] {
 
 /**
  * A process the shell started with `&`: a non-interactive shell runs asynchronous commands with
- * SIGINT ignored, and an ignored signal stays ignored across exec. (Linux only; elsewhere: false.)
+ * SIGINT and SIGQUIT ignored, and an ignored signal stays ignored across exec. Requiring both bits
+ * keeps a foreground command that only traps SIGINT (`trap "" INT`) out of this class.
+ * (Linux only; elsewhere: false.)
  */
 function isBackgroundJob(pid: number): boolean {
 	try {
 		const status = readFileSync(`/proc/${pid}/status`, "utf8");
 		const mask = /SigIgn:\s*([0-9a-f]+)/.exec(status)?.[1];
-		return mask !== undefined && (BigInt(`0x${mask}`) & SIGINT_BIT) !== 0n;
+		if (mask === undefined) return false;
+		const ignored = BigInt(`0x${mask}`);
+		return (ignored & (SIGINT_BIT | SIGQUIT_BIT)) === (SIGINT_BIT | SIGQUIT_BIT);
 	} catch {
 		return false;
 	}
@@ -251,12 +271,12 @@ interface ShellRun {
 	timedOut: boolean;
 	aborted: boolean;
 	seconds: number;
-	output: string;
 	outputFile: string;
+	size: number;
 }
 
 async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
-	mkdirSync(OUTPUT_DIR, { recursive: true });
+	mkdirSync(OUTPUT_DIR, { recursive: true, mode: 0o700 });
 	const outputFile = join(OUTPUT_DIR, `run-${process.pid}-${++runCounter}.log`);
 	const fd = openSync(outputFile, "w");
 	const started = Date.now();
@@ -276,6 +296,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	});
 	const pgid = child.pid as number;
 	const timer = setTimeout(() => {
+		if (exited) return; // the command finished at the same moment the timer fired
 		timedOut = true;
 		void stopForeground(pgid, () => exited);
 	}, timeoutS * 1000);
@@ -284,39 +305,155 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 		signal(-pgid, "SIGKILL");
 	};
 	abort?.addEventListener("abort", onAbort, { once: true });
+	if (abort?.aborted) {
+		// the signal was already aborted before the listener was added
+		aborted = true;
+		signal(-pgid, "SIGKILL");
+	}
 	try {
 		const { code, sig } = await done;
+		// size snapshot: background jobs may keep appending after this
 		const size = statSync(outputFile).size;
-		const buffer = Buffer.alloc(size);
-		const readFd = openSync(outputFile, "r");
-		try {
-			// only what was written up to now: background jobs may keep appending
-			let offset = 0;
-			while (offset < size) {
-				const n = readSync(readFd, buffer, offset, size - offset, offset);
-				if (n <= 0) break;
-				offset += n;
-			}
-		} finally {
-			closeSync(readFd);
-		}
-		return {
-			exitCode: code,
-			signal: sig,
-			timedOut,
-			aborted,
-			seconds: (Date.now() - started) / 1000,
-			output: buffer.toString("utf8"),
-			outputFile,
-		};
+		return { exitCode: code, signal: sig, timedOut, aborted, seconds: (Date.now() - started) / 1000, outputFile, size };
 	} finally {
 		clearTimeout(timer);
 		abort?.removeEventListener("abort", onAbort);
 	}
 }
 
+// ---------------------------------------------------------------------------------------------
+// Reading the output file: bounded, so a huge output cannot exhaust memory
+// ---------------------------------------------------------------------------------------------
+
+const MAX_FULL_READ_BYTES = 4 * 1024 * 1024; // read whole files up to this size; bigger ones read head and tail chunks
+
+function readWholeFile(path: string, size: number): string {
+	const buffer = Buffer.alloc(size);
+	const fd = openSync(path, "r");
+	try {
+		let offset = 0;
+		while (offset < size) {
+			const n = readSync(fd, buffer, offset, size - offset, offset);
+			if (n <= 0) break;
+			offset += n;
+		}
+		return buffer.subarray(0, offset).toString("utf8");
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function readFileRange(path: string, start: number, end: number): string {
+	const length = end - start;
+	const buffer = Buffer.alloc(length);
+	const fd = openSync(path, "r");
+	try {
+		let offset = 0;
+		while (offset < length) {
+			const n = readSync(fd, buffer, offset, length - offset, start + offset);
+			if (n <= 0) break;
+			offset += n;
+		}
+		return buffer.subarray(0, offset).toString("utf8");
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Total lines of the file, counted by streaming (bounded memory), with countLines() semantics. */
+function countFileLines(path: string, size: number): number {
+	if (size === 0) return 0;
+	const CHUNK = 64 * 1024;
+	const fd = openSync(path, "r");
+	try {
+		let count = 0;
+		let lastByte = 0;
+		const buffer = Buffer.alloc(CHUNK);
+		let pos = 0;
+		while (pos < size) {
+			const n = readSync(fd, buffer, 0, Math.min(CHUNK, size - pos), pos);
+			if (n <= 0) break;
+			for (let i = 0; i < n; i++) if (buffer[i] === 0x0a) count++;
+			lastByte = buffer[n - 1];
+			pos += n;
+		}
+		return count + (lastByte === 0x0a ? 0 : 1);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Copy the run's output to a stable name; fall back to the original file if the copy fails. */
+function snapshotFullOutput(outputFile: string): string {
+	const fullPath = outputFile.replace(/\.log$/, ".full.log");
+	try {
+		copyFileSync(outputFile, fullPath);
+		return fullPath;
+	} catch {
+		return outputFile;
+	}
+}
+
+/** Shape the head and tail chunks of a big output into one text with a marker in the middle. */
+function joinHeadTail(headText: string, tailText: string, size: number, totalLines: number, fullPath: string): string {
+	const headBudget = Math.floor(MAX_OUTPUT_CHARS / 3);
+	const tailBudget = MAX_OUTPUT_CHARS - headBudget;
+	let headEnd = headText.lastIndexOf("\n", headBudget);
+	if (headEnd < headBudget / 2) headEnd = headBudget; // one very long line: cut inside it
+	else headEnd += 1;
+	const head = headText.slice(0, headEnd);
+	let tailStart = tailText.length - tailBudget;
+	if (tailStart < 0) tailStart = 0;
+	else {
+		const nl = tailText.lastIndexOf("\n", tailStart);
+		tailStart = nl === -1 ? tailStart : nl + 1;
+	}
+	const tail = tailText.slice(tailStart);
+	const firstOmitted = countLines(head) + (head.endsWith("\n") || head === "" ? 1 : 0);
+	const lastOmitted = totalLines - countLines(tail) + (tail.startsWith("\n") ? 0 : 1);
+	const omittedChars = Math.max(0, size - Buffer.byteLength(head) - Buffer.byteLength(tail));
+	const where = ` Full output (${totalLines} lines): ${fullPath}. Search it with grep -n PATTERN ${fullPath}, or print a range with sed -n 'START,ENDp' ${fullPath}.`;
+	const marker = `${head.endsWith("\n") ? "" : "\n"}[... ${omittedChars} chars omitted (lines ${firstOmitted}-${Math.max(firstOmitted, lastOmitted)} of ${totalLines}).${where} ...]\n`;
+	return head + marker + tail;
+}
+
+/**
+ * Build the tool result text from the run's output file. Files up to MAX_FULL_READ_BYTES are read as
+ * a whole; bigger files read only head and tail chunks, so a chatty command cannot exhaust memory.
+ * The full output is copied to a stable path when the result is truncated.
+ */
+function shapeOutput(outputFile: string, size: number): { text: string; truncated: boolean; fullOutputPath?: string } {
+	if (size <= MAX_FULL_READ_BYTES) {
+		const text = collapseCarriageReturns(readWholeFile(outputFile, size));
+		if (text.length <= MAX_OUTPUT_CHARS) return { text, truncated: false };
+		const fullOutputPath = snapshotFullOutput(outputFile);
+		return { text: truncateMiddle(text, MAX_OUTPUT_CHARS, fullOutputPath).text, truncated: true, fullOutputPath };
+	}
+	const fullOutputPath = snapshotFullOutput(outputFile);
+	const chunkBytes = Math.min(MAX_OUTPUT_CHARS, MAX_FULL_READ_BYTES);
+	const headText = collapseCarriageReturns(readFileRange(outputFile, 0, Math.min(size, chunkBytes)));
+	const tailText = collapseCarriageReturns(readFileRange(outputFile, Math.max(0, size - chunkBytes), size));
+	const totalLines = countFileLines(outputFile, size);
+	return { text: joinHeadTail(headText, tailText, size, totalLines, fullOutputPath), truncated: true, fullOutputPath };
+}
+
+/** Delete .full.log snapshots older than a week, so /tmp does not fill up. */
+function cleanOldFullLogs(): void {
+	try {
+		const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+		for (const entry of readdirSync(OUTPUT_DIR)) {
+			if (!entry.endsWith(".full.log")) continue;
+			try {
+				if (statSync(join(OUTPUT_DIR, entry)).mtimeMs < cutoff) unlinkSync(join(OUTPUT_DIR, entry));
+			} catch {}
+		}
+	} catch {}
+}
+
 function formatSeconds(s: number): string {
-	return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+	if (s < 60) return `${s.toFixed(1)}s`;
+	const total = Math.round(s);
+	return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -349,16 +486,12 @@ function bashTool() {
 			const cwd = ctx?.cwd || process.cwd();
 			if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 			const run = await runShell(params.command, cwd, timeoutS, abort);
-			let fullPath: string | undefined;
-			let output = collapseCarriageReturns(run.output);
-			if (output.length > MAX_OUTPUT_CHARS) {
-				fullPath = run.outputFile.replace(/\.log$/, ".full.log");
-				copyFileSync(run.outputFile, fullPath); // a snapshot: background jobs may still append to the original
+			const shaped = shapeOutput(run.outputFile, run.size);
+			if (shaped.fullOutputPath !== run.outputFile) {
+				try {
+					unlinkSync(run.outputFile);
+				} catch {}
 			}
-			try {
-				unlinkSync(run.outputFile);
-			} catch {}
-			output = truncateMiddle(output, MAX_OUTPUT_CHARS, fullPath).text;
 			const notes: string[] = [];
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.timedOut)
@@ -367,11 +500,11 @@ function bashTool() {
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
-			const body = output.trim() === "" ? "(no output)" : output.replace(/\n+$/, "");
+			const body = shaped.text.trim() === "" ? "(no output)" : shaped.text.replace(/\n+$/, "");
 			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
 			return {
 				content: [{ type: "text" as const, text }],
-				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: fullPath },
+				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: shaped.fullOutputPath },
 				isError: run.aborted || run.timedOut || run.exitCode !== 0,
 			};
 		},
@@ -387,7 +520,7 @@ function readTool(cwd: string) {
 		prepareArguments: (args: unknown) =>
 			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const hit = FFF_READ && typeof params.path === "string" ? await fffResolvePath(params.path) : null;
+			const hit = FFF_READ && typeof params.path === "string" ? await fffResolvePath(params.path, ctx?.cwd || process.cwd()) : null;
 			const p = hit ? { ...params, path: hit.path } : params;
 			const result = await base.execute(id, p, abort, onUpdate, ctx);
 			const content = result.content.map((block: any) =>
@@ -405,7 +538,10 @@ function readTool(cwd: string) {
 
 const editSchema = Type.Object({
 	path: Type.String(),
-	edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
+	edits: Type.Array(
+		Type.Object({ oldText: Type.String(), newText: Type.String() }),
+		{ description: "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead." },
+	),
 });
 
 function editTool(cwd: string) {
@@ -451,6 +587,7 @@ function writeTool(cwd: string) {
 
 export default function oppi(pi: ExtensionAPI) {
 	const cwd = process.cwd();
+	cleanOldFullLogs();
 	pi.registerTool(bashTool() as any);
 	pi.registerTool(readTool(cwd) as any);
 	pi.registerTool(editTool(cwd) as any);
