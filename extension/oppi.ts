@@ -397,7 +397,8 @@ function readTool(cwd: string) {
 			);
 			// A fuzzy pick is a guess: say so, so a wrong file is visible instead of silent.
 			if (hit?.fuzzy) content.unshift({ type: "text", text: `[oppi] fuzzy-resolved "${params.path}" -> ${hit.path} — wrong file? re-read with the exact path.` });
-			return { ...result, content };
+			const details = hit?.fuzzy ? { ...(result as any).details, fuzzyResolved: { query: params.path, path: hit.path } } : (result as any).details;
+			return { ...result, content, details };
 		},
 	};
 }
