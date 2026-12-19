@@ -58,7 +58,8 @@ const EDIT_SNIPPET_CHARS = 3_000;
 const FFF_PATH = process.env.OPPI_FFF_PATH || (oppiConfig.fffPath as string) || "/home/lian/.pi/agent/npm/node_modules/pi-fff/src/fff.ts";
 const FFF_READ = process.env.OPPI_FFF_READ !== "0" && oppiConfig.fffRead !== false;
 let fffRuntime: any = null;
-async function fffResolvePath(query: string): Promise<string | null> {
+// Returns the resolved path plus whether the hit was a fuzzy pick (exact hits carry no candidates).
+async function fffResolvePath(query: string): Promise<{ path: string; fuzzy: boolean } | null> {
 	try {
 		if (!fffRuntime) {
 			const mod = await import(FFF_PATH);
@@ -66,13 +67,13 @@ async function fffResolvePath(query: string): Promise<string | null> {
 		}
 		const res = await fffRuntime.resolvePath(query, { allowDirectory: false, limit: 8 });
 		const out = res.match({
-			ok: (r: any) => r.absolutePath as string,
+			ok: (r: any) => ({ path: r.absolutePath as string, fuzzy: (r.candidates?.length ?? 0) > 0 }),
 			err: (e: any) => {
 				if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff resolve err: ${e?.constructor?.name}: ${e?.message ?? e}`);
 				return null;
 			},
 		});
-		if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff resolve ${JSON.stringify(query)} -> ${out ?? "null"}`);
+		if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff resolve ${JSON.stringify(query)} -> ${out ? `${out.path}${out.fuzzy ? " (fuzzy)" : ""}` : "null"}`);
 		return out;
 	} catch (e: any) {
 		if (process.env.OPPI_FFF_DEBUG) console.error(`[oppi] fff error: ${e?.message ?? e}`);
@@ -386,14 +387,16 @@ function readTool(cwd: string) {
 		prepareArguments: (args: unknown) =>
 			requireArgs("read", alias(args, { ...PATH_ALIASES, start_line: "offset", line: "offset", lines: "limit", max_lines: "limit" }), { path: "string", offset: "first line, 1-based", limit: "number of lines" }, ["path"]),
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const resolved = FFF_READ && typeof params.path === "string" ? await fffResolvePath(params.path) : null;
-			const p = resolved ? { ...params, path: resolved } : params;
+			const hit = FFF_READ && typeof params.path === "string" ? await fffResolvePath(params.path) : null;
+			const p = hit ? { ...params, path: hit.path } : params;
 			const result = await base.execute(id, p, abort, onUpdate, ctx);
 			const content = result.content.map((block: any) =>
 				block.type === "text" && block.text.startsWith("Read image file [")
 					? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${p.path} [`) }
 					: block,
 			);
+			// A fuzzy pick is a guess: say so, so a wrong file is visible instead of silent.
+			if (hit?.fuzzy) content.unshift({ type: "text", text: `[oppi] fuzzy-resolved "${params.path}" -> ${hit.path} — wrong file? re-read with the exact path.` });
 			return { ...result, content };
 		},
 	};
