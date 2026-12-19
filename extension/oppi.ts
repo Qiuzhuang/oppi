@@ -596,4 +596,13 @@ export default function oppi(pi: ExtensionAPI) {
 		const options = event.systemPromptOptions ?? {};
 		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
 	});
+	// Release the finder handles; a reload starts with a clean map.
+	pi.on("session_shutdown", () => {
+		for (const runtime of fffRuntimes.values()) {
+			try {
+				runtime.dispose?.();
+			} catch {}
+		}
+		fffRuntimes.clear();
+	});
 }
