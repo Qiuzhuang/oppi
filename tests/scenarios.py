@@ -93,6 +93,13 @@ SCENARIOS = {
                {"content": "truncated", "finish": "length"},
                {"content": "done"}],
         post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+    # truncation that also carries a tool call: pi fails the truncated call and re-asks in-run;
+    # both harnesses finish identically, and oppi must not add an auto-continue on top
+    "length_toolcall": dict(
+        turns=[{"tool_calls": [bash("echo hi")]},
+               {"content": "partial", "finish": "length", "tool_calls": [bash("echo trunc")]},
+               {"content": "done"}],
+        post="ls /out/requests | wc -l; grep -c 'oppi-auto-continue' /out/pi.jsonl"),
     # every request fails: oppi keeps auto-continuing up to OPPI_MAX_AUTO_CONTINUE (3) and then settles
     "error_resume_bounded": dict(
         turns=[{"error": {"message": "invalid_request_error", "status": 400}}] * 5,
@@ -103,6 +110,7 @@ SCENARIOS = {
 EXPECT = {
     "error_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
+    "length_toolcall": {"pi": {"post": ["3", "0"]}, "oppi": {"post": ["3", "0"]}},
     "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
 }
 
