@@ -81,6 +81,29 @@ SCENARIOS = {
     "write": dict(
         turns=[{"tool_calls": [{"name": "write", "arguments": {"path": "/app/new/f.txt", "content": "a\nb\n"}}]}, {"content": "done"}],
         post="cat /app/new/f.txt"),
+    # a request fails after the tool result: pi settles and waits for the user; oppi auto-continues
+    "error_resume": dict(
+        turns=[{"tool_calls": [bash("echo hi")]},
+               {"error": {"message": "invalid_request_error", "status": 400}},
+               {"content": "done"}],
+        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+    # the output is cut off by the token limit: pi settles; oppi auto-continues
+    "length_resume": dict(
+        turns=[{"tool_calls": [bash("echo hi")]},
+               {"content": "truncated", "finish": "length"},
+               {"content": "done"}],
+        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+    # every request fails: oppi keeps auto-continuing up to OPPI_MAX_AUTO_CONTINUE (3) and then settles
+    "error_resume_bounded": dict(
+        turns=[{"error": {"message": "invalid_request_error", "status": 400}}] * 5,
+        post="ls /out/requests | wc -l"),
+}
+
+# optional per-harness expectations, printed as CHECK ok/FAIL: {harness: {"post": [substrings], "min_requests": n}}
+EXPECT = {
+    "error_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
+    "length_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
+    "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
 }
 
 
@@ -153,6 +176,12 @@ def main():
             print(f"--- {harness}: {r['status']} requests={r['n_requests']} post={r['post']!r}")
             for i, t in enumerate(r["tool_results"]):
                 print(f"  result {i}: {show(t)}")
+            exp = EXPECT.get(name, {}).get(harness)
+            if exp:
+                ok = all(s in r["post"].split() for s in exp.get("post", []))
+                if "min_requests" in exp:
+                    ok = ok and r["n_requests"] >= exp["min_requests"]
+                print(f"  CHECK {'ok' if ok else 'FAIL'}")
 
 
 if __name__ == "__main__":

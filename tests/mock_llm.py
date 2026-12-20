@@ -4,6 +4,9 @@ usage: python mock_llm.py PORT SCRIPT.json RECORD_DIR
 
 SCRIPT.json is a list of assistant turns, served in order (one per request):
   {"tool_calls": [{"name": "bash", "arguments": {...}}, ...]}   or   {"content": "final answer"}
+Optional turn keys:
+  "error": {"message": "...", "status": 400}   -> answer with an HTTP error instead of a completion
+  "finish": "length"                            -> finish_reason "length" with a large completion_tokens
 Every request body is saved to RECORD_DIR/req-<n>.json. Streaming (SSE) and non-streaming are both supported.
 """
 import json
@@ -35,13 +38,25 @@ class H(BaseHTTPRequestHandler):
             state["n"] += 1
         (RECORD / f"req-{n:03d}.json").write_text(json.dumps(body, indent=1))
         turn = SCRIPT[n] if n < len(SCRIPT) else {"content": "done"}
+        if turn.get("error"):
+            err = turn["error"]
+            status = err.get("status", 400)
+            payload = json.dumps({"error": {"message": err.get("message", "invalid_request_error"), "type": "invalid_request_error"}}).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         calls = [
             {"index": i, "id": f"call_{n}_{i}", "type": "function",
              "function": {"name": c["name"], "arguments": c["arguments"] if isinstance(c["arguments"], str) else json.dumps(c["arguments"])}}
             for i, c in enumerate(turn.get("tool_calls", []))
         ]
-        usage = {"prompt_tokens": len(json.dumps(body)) // 4, "completion_tokens": 10, "total_tokens": len(json.dumps(body)) // 4 + 10}
-        finish = "tool_calls" if calls else "stop"
+        finish = turn.get("finish", "tool_calls" if calls else "stop")
+        usage = {"prompt_tokens": len(json.dumps(body)) // 4,
+                 "completion_tokens": 99_999 if finish == "length" else 10,
+                 "total_tokens": len(json.dumps(body)) // 4 + 10}
         if body.get("stream"):
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")

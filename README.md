@@ -25,6 +25,7 @@ and the prompt.
 | Fixed overhead per call drives cost (pi 2.0k tokens vs 5.6–21.8k) | System prompt + tools ≈ 1,480 tokens (includes a Pi-documentation block) | ≈ 820 tokens |
 | Instructions that override the task (kimi-code's date reminder) | — | The prompt says to prefer the task's own facts (dates, versions, paths, data). No date injection, no web tools |
 | Persona chatter or questions to a user who isn't there | — | "No one will answer questions: work until the task is fully done, verify, then summarise." |
+| A run that ends on a failed or truncated request settles and waits for the user, ending the task mid-work | Settles after its retries (or after the one compact-and-retry on a length stop); no further continuation | At the `agent_before_settle` boundary, oppi asks for one more request when the last assistant message stopped with "error" or "length", with a custom message explaining what happened. Bounded per user turn (`OPPI_MAX_AUTO_CONTINUE`, default 3); an abort is never continued |
 | Tools the model doesn't have (codex `apply_patch`) | Prompt says "you may have access to other custom tools" | The prompt lists exactly the four tools |
 | Streamed tool updates can blow the sandbox's 64 MiB output cap (the leaderboard's oh-my-pi note) | `tool_execution_update` events on every output chunk | No streamed updates |
 
@@ -52,7 +53,8 @@ oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` 
 prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
 
 Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000),
-`OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`).
+`OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`), `OPPI_MAX_AUTO_CONTINUE` (auto-continuations per user turn after a
+failed or truncated run, default 3).
 
 ### Harbor
 

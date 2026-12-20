@@ -17,6 +17,9 @@
  *   write  Pi's write, but the result says what was written.
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
+ *   resume Pi settles a run when a request fails after its retries or when the output is cut off by
+ *          the token limit, and then waits for the user, which ends a task mid-work. At the settle
+ *          boundary oppi asks for one more request when the run ended badly, bounded per user turn.
  *
  * Settings: <agentDir>/extensions/oppi.json, with environment variables winning over the file.
  *   bashTimeoutSecs / OPPI_BASH_TIMEOUT   seconds before a command is stopped (default 300)
@@ -24,6 +27,7 @@
  *   outputDir / OPPI_OUTPUT_DIR            where full output files go (default /tmp/oppi-output)
  *   fffRead / OPPI_FFF_READ=0              fuzzy-path read (default on)
  *   fffPath / OPPI_FFF_PATH                pi-fff module (default <agentDir>/npm/node_modules/pi-fff/src/fff.ts)
+ *   maxAutoContinue / OPPI_MAX_AUTO_CONTINUE  auto-continuations per user turn after a failed or truncated run (default 3)
  *   OPPI_FFF_DEBUG=1                       log fff resolutions and errors to stderr
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -63,6 +67,7 @@ const str = (name: string, key: string, fallback: string) => {
 	return typeof raw === "string" && raw !== "" ? raw : fallback;
 };
 const OUTPUT_DIR = str("OPPI_OUTPUT_DIR", "outputDir", "/tmp/oppi-output");
+const MAX_AUTO_CONTINUE = num("OPPI_MAX_AUTO_CONTINUE", "maxAutoContinue", 3);
 const KILL_GRACE_MS = 2_000;
 const EDIT_SNIPPET_CHARS = 3_000;
 
@@ -603,9 +608,45 @@ export default function oppi(pi: ExtensionAPI) {
 	pi.registerTool(readTool(cwd) as any);
 	pi.registerTool(editTool(cwd) as any);
 	pi.registerTool(writeTool(cwd) as any);
+	// Auto-continue budget, reset for every user turn (before_agent_start fires once per run start).
+	let autoContinues = 0;
 	pi.on("before_agent_start", (event: any, ctx: any) => {
+		autoContinues = 0;
 		const options = event.systemPromptOptions ?? {};
 		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
+	});
+	// Pi settles a run when a request fails after its automatic retries, or when the output is cut
+	// off by the token limit and the one compact-and-retry did not help; it then waits for the user,
+	// which ends a task mid-work. At the settle boundary, ask for one more request when the run
+	// ended badly. The last assistant message says why: "error" for a failed request, "length" for a
+	// truncated one. A custom message keeps the context continuable (the failed or truncated
+	// assistant message alone cannot be continued from) and tells the model what happened. Bounded
+	// per user turn so a run that keeps failing cannot loop forever; an abort (the user pressed
+	// Escape) is never continued.
+	pi.on("agent_before_settle", (event: any) => {
+		if (event.outcome === "aborted" || autoContinues >= MAX_AUTO_CONTINUE) return;
+		const messages = event.context?.llmMessages ?? [];
+		let last: any;
+		for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "assistant") { last = messages[i]; break; }
+		const failed = event.outcome === "error" || last?.stopReason === "error";
+		const truncated = last?.stopReason === "length";
+		if (!failed && !truncated) return;
+		autoContinues++;
+		const why = failed
+			? `The previous model request failed${last?.errorMessage ? ` (${last.errorMessage})` : ""} and the automatic retries were exhausted.`
+			: `The previous response was cut off by the output token limit.`;
+		return {
+			continue: true,
+			entries: [
+				...(event.entries ?? []),
+				{
+					type: "custom_message",
+					customType: "oppi-auto-continue",
+					content: [{ type: "text", text: `${why} Continue the task from where it stopped; do not redo work that is already done.` }],
+					display: true,
+				},
+			],
+		};
 	});
 	// Release the finder handles; a reload starts with a clean map.
 	pi.on("session_shutdown", () => {
