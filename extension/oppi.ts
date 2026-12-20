@@ -82,6 +82,7 @@ const fffRuntimes = new Map<string, any>();
 let fffLoadFailed = false;
 // Returns the resolved path plus whether the hit was a fuzzy pick (exact hits carry no candidates).
 async function fffResolvePath(query: string, cwd: string): Promise<{ path: string; fuzzy: boolean } | null> {
+	if (fffLoadFailed) return null; // the import already failed once: do not pay for it on every read
 	try {
 		let runtime = fffRuntimes.get(cwd);
 		if (!runtime) {
