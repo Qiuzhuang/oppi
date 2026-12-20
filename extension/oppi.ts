@@ -20,6 +20,7 @@
  *   resume Pi settles a run when a request fails after its retries or when the output is cut off by
  *          the token limit, and then waits for the user, which ends a task mid-work. At the settle
  *          boundary oppi asks for one more request when the run ended badly, bounded per user turn.
+ *          A context overflow error is not continued.
  *
  * Settings: <agentDir>/extensions/oppi.json, with environment variables winning over the file.
  *   bashTimeoutSecs / OPPI_BASH_TIMEOUT   seconds before a command is stopped (default 300)
@@ -169,6 +170,40 @@ function requireArgs(tool: string, args: unknown, params: Record<string, string>
 }
 
 const PATH_ALIASES = { file_path: "path", filePath: "path", filename: "path", file: "path", absolute_path: "path" };
+
+// A context overflow error: the request is too long, so the same context fails again. Pi tries one
+// compact-and-retry; when that fails, an auto-continue cannot help. Patterns from the main providers
+// (Anthropic, OpenAI, Google, xAI, Groq, llama.cpp, OpenRouter, Mistral) and HTTP 413.
+const OVERFLOW_PATTERNS = [
+	/prompt (?:is )?too long/i,
+	/request_too_large/i,
+	/exceeds (?:the )?(?:model'?s )?maximum context length/i,
+	/exceeds the context window/i,
+	/context window exceeded/i,
+	/maximum prompt length is \d+/i,
+	/input token count.*exceeds the maximum/i,
+	/maximum context length is \d+ tokens/i,
+	/exceeds (?:the )?maximum allowed input length/i,
+	/exceeds the limit of \d+/i,
+	/exceeds the available context size/i,
+	/greater than the context length/i,
+	/context window exceeds limit/i,
+	/exceeded model token limit/i,
+	/too large for model with \d+ maximum context length/i,
+	/reduce the length of the messages/i,
+	/context[_ ]length[_ ]exceeded/i,
+	/too many tokens/i,
+	/token limit exceeded/i,
+	/^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i,
+];
+
+export function isOverflowError(message?: string): boolean {
+	if (typeof message !== "string") return false;
+	// Rate limits and throttling can mention token counts without being an overflow (e.g. Bedrock
+	// "Too many tokens, please wait before trying again").
+	if (/^(Throttling error|Service unavailable):/i.test(message) || /rate limit/i.test(message) || /too many requests/i.test(message)) return false;
+	return OVERFLOW_PATTERNS.some((p) => p.test(message));
+}
 
 // ---------------------------------------------------------------------------------------------
 // Output shaping
@@ -610,8 +645,16 @@ export default function oppi(pi: ExtensionAPI) {
 	pi.registerTool(writeTool(cwd) as any);
 	// Auto-continue budget, reset for every user turn (before_agent_start fires once per run start).
 	let autoContinues = 0;
+	// The last assistant message seen at turn end. Pi omits a failed attempt from the model
+	// projection (a context_edit with no replacement), so the settle check cannot rely on
+	// scanning the projection: the reason for the settle would be gone with it.
+	let lastAssistant: { stopReason?: string; errorMessage?: string } | undefined;
+	pi.on("turn_end", (event: any) => {
+		if (event.message?.role === "assistant") lastAssistant = { stopReason: event.message.stopReason, errorMessage: event.message.errorMessage };
+	});
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		autoContinues = 0;
+		lastAssistant = undefined;
 		const options = event.systemPromptOptions ?? {};
 		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
 	});
@@ -622,18 +665,23 @@ export default function oppi(pi: ExtensionAPI) {
 	// truncated one. A custom message keeps the context continuable (the failed or truncated
 	// assistant message alone cannot be continued from) and tells the model what happened. Bounded
 	// per user turn so a run that keeps failing cannot loop forever; an abort (the user pressed
-	// Escape) is never continued.
+	// Escape) is never continued. A context overflow is not continued either: the context is still
+	// too long, so the next request fails the same way and only grows the context.
 	pi.on("agent_before_settle", (event: any) => {
 		if (event.outcome === "aborted" || autoContinues >= MAX_AUTO_CONTINUE) return;
-		const messages = event.context?.llmMessages ?? [];
-		let last: any;
-		for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "assistant") { last = messages[i]; break; }
+		let last: any = lastAssistant;
+		if (!last) {
+			const messages = event.context?.llmMessages ?? [];
+			for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "assistant") { last = messages[i]; break; }
+		}
 		const failed = event.outcome === "error" || last?.stopReason === "error";
 		const truncated = last?.stopReason === "length";
 		if (!failed && !truncated) return;
+		if (failed && isOverflowError(last?.errorMessage)) return;
 		autoContinues++;
+		const detail = last?.errorMessage ? ` (${String(last.errorMessage).slice(0, 200)})` : "";
 		const why = failed
-			? `The previous model request failed${last?.errorMessage ? ` (${last.errorMessage})` : ""} and the automatic retries were exhausted.`
+			? `The previous model request failed${detail} and the automatic retries were exhausted.`
 			: `The previous response was cut off by the output token limit.`;
 		return {
 			continue: true,

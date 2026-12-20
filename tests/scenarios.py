@@ -93,6 +93,17 @@ SCENARIOS = {
                {"content": "truncated", "finish": "length"},
                {"content": "done"}],
         post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+    # the provider cuts the output below the token limit: pi omits the failed attempt and tries to
+    # compact, cannot, and settles; oppi must still see the length stop and auto-continue
+    "length_recoverable": dict(
+        turns=[{"tool_calls": [bash("echo hi")]},
+               {"content": "truncated below the limit", "finish": "length", "completion_tokens": 10},
+               {"content": "done"}],
+        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+    # a context overflow error: the same context fails again, so oppi must not auto-continue
+    "overflow_error": dict(
+        turns=[{"error": {"message": "prompt is too long: 213462 tokens > 200000 maximum", "status": 400}}] * 5,
+        post="ls /out/requests | wc -l; grep -c 'oppi-auto-continue' /out/pi.jsonl"),
     # truncation that also carries a tool call: pi fails the truncated call and re-asks in-run;
     # both harnesses finish identically, and oppi must not add an auto-continue on top
     "length_toolcall": dict(
@@ -110,6 +121,8 @@ SCENARIOS = {
 EXPECT = {
     "error_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
+    "length_recoverable": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
+    "overflow_error": {"pi": {"post": ["1", "0"]}, "oppi": {"post": ["1", "0"]}},
     "length_toolcall": {"pi": {"post": ["3", "0"]}, "oppi": {"post": ["3", "0"]}},
     "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
 }

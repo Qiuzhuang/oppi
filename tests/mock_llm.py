@@ -6,7 +6,8 @@ SCRIPT.json is a list of assistant turns, served in order (one per request):
   {"tool_calls": [{"name": "bash", "arguments": {...}}, ...]}   or   {"content": "final answer"}
 Optional turn keys:
   "error": {"message": "...", "status": 400}   -> answer with an HTTP error instead of a completion
-  "finish": "length"                            -> finish_reason "length" with a large completion_tokens
+  "finish": "length"                            -> finish_reason "length"
+  "completion_tokens": n                       -> usage.completion_tokens (default 99999 for a length stop, else 10)
 Every request body is saved to RECORD_DIR/req-<n>.json. Streaming (SSE) and non-streaming are both supported.
 """
 import json
@@ -55,7 +56,7 @@ class H(BaseHTTPRequestHandler):
         ]
         finish = turn.get("finish", "tool_calls" if calls else "stop")
         usage = {"prompt_tokens": len(json.dumps(body)) // 4,
-                 "completion_tokens": 99_999 if finish == "length" else 10,
+                 "completion_tokens": turn.get("completion_tokens", 99_999 if finish == "length" else 10),
                  "total_tokens": len(json.dumps(body)) // 4 + 10}
         if body.get("stream"):
             self.send_response(200)
