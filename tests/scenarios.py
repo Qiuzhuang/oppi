@@ -117,7 +117,8 @@ SCENARIOS = {
         post="ls /out/requests | wc -l"),
 }
 
-# optional per-harness expectations, printed as CHECK ok/FAIL: {harness: {"post": [substrings], "min_requests": n}}
+# optional per-harness expectations, printed as CHECK ok/FAIL: {harness: {"post": [exact tokens], "min_requests": n}}
+# the post output must match the token list exactly (split on whitespace)
 EXPECT = {
     "error_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
@@ -199,10 +200,11 @@ def main():
                 print(f"  result {i}: {show(t)}")
             exp = EXPECT.get(name, {}).get(harness)
             if exp:
-                ok = all(s in r["post"].split() for s in exp.get("post", []))
+                tokens = r["post"].split()
+                ok = tokens == exp.get("post", tokens)
                 if "min_requests" in exp:
                     ok = ok and r["n_requests"] >= exp["min_requests"]
-                print(f"  CHECK {'ok' if ok else 'FAIL'}")
+                print(f"  CHECK {'ok' if ok else 'FAIL'}  post={tokens!r} expect={exp.get('post')!r}")
 
 
 if __name__ == "__main__":
