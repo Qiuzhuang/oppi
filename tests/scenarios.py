@@ -104,6 +104,13 @@ SCENARIOS = {
     "overflow_error": dict(
         turns=[{"error": {"message": "prompt is too long: 213462 tokens > 200000 maximum", "status": 400}}] * 5,
         post="ls /out/requests | wc -l; grep -c 'oppi-auto-continue' /out/pi.jsonl"),
+    # a reasoning model ends the turn with only a thinking block (no text, no tool call):
+    # pi settles; oppi auto-continues
+    "silent_stop": dict(
+        turns=[{"tool_calls": [bash("echo hi")]},
+               {"thinking": "Now all the content is in place. Let me plan the page...", "content": ""},
+               {"content": "done"}],
+        post="ls /out/requests | wc -l; grep -c 'oppi-auto-continue' /out/pi.jsonl"),
     # truncation that also carries a tool call: pi fails the truncated call and re-asks in-run;
     # both harnesses finish identically, and oppi must not add an auto-continue on top
     "length_toolcall": dict(
@@ -124,6 +131,7 @@ EXPECT = {
     "length_resume": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_recoverable": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "overflow_error": {"pi": {"post": ["1", "0"]}, "oppi": {"post": ["1", "0"]}},
+    "silent_stop": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_toolcall": {"pi": {"post": ["3", "0"]}, "oppi": {"post": ["3", "0"]}},
     "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
 }

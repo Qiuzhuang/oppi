@@ -8,6 +8,7 @@ Optional turn keys:
   "error": {"message": "...", "status": 400}   -> answer with an HTTP error instead of a completion
   "finish": "length"                            -> finish_reason "length"
   "completion_tokens": n                       -> usage.completion_tokens (default 99999 for a length stop, else 10)
+  "thinking": "..."                             -> reasoning_content (a thinking block, no text)
 Every request body is saved to RECORD_DIR/req-<n>.json. Streaming (SSE) and non-streaming are both supported.
 """
 import json
@@ -63,6 +64,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
             delta = {"role": "assistant"}
+            if turn.get("thinking"):
+                delta["reasoning_content"] = turn["thinking"]
             if turn.get("content"):
                 delta["content"] = turn["content"]
             if calls:
@@ -75,6 +78,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             msg = {"role": "assistant", "content": turn.get("content")}
+            if turn.get("thinking"):
+                msg["reasoning_content"] = turn["thinking"]
             if calls:
                 msg["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in calls]
             out = {"id": f"m{n}", "object": "chat.completion", "model": "mock",
