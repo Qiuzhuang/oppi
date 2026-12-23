@@ -126,7 +126,7 @@ export function systemPrompt(cwd: string, contextFiles: { path: string; content:
 
 Tools: bash, read, edit, write.
 - bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Run short tests and builds in the foreground, with a larger timeout if they need it, so you see their result. A cold release build, a full test suite, an install or a download can outlast the timeout: start it in the background with nohup CMD > /tmp/NAME.log 2>&1 & and poll the log. If unsure, use the background. Servers and daemons always run in the background.
+- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
 - read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices (offset/limit for long ones).
 - edit: exact-text replacements in one file; put several changes to a file in one call.
 - write: create or overwrite a file.
