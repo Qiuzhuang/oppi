@@ -131,7 +131,7 @@ SCENARIOS = {
             {"oldText": "return 2", "newText": "return 20"},
             {"oldText": "zzz qqq", "newText": "y"}]}}]},
                {"content": "done"}],
-        post="cat m.py; grep -o 'edits\[[0-9]*\] not found' /out/pi.jsonl | sort -u | wc -l"),
+        post=r"cat m.py; grep -o 'edits\[[0-9]*\] not found' /out/pi.jsonl | sort -u | wc -l"),
 }
 
 # optional per-harness expectations, printed as CHECK ok/FAIL: {harness: {"post": [exact tokens], "min_requests": n}}
