@@ -19,7 +19,9 @@ and the prompt.
 | Truncation side matters: last error in the tail in 66% of long outputs, first error in the head in 33% | Keeps only the last 2,000 lines / 50 KB | Keeps 1/3 head and 2/3 tail of 12,000 chars, cut on line boundaries. The marker gives counts, the saved full-output path, and `grep -n` / `sed -n` hints |
 | Progress bars waste tokens | Every `\r` frame is kept | Each line keeps only the text after its last `\r` |
 | Images without filenames make the model guess which image is which | `Read image file [image/png]` | `Image /app/chart.png [image/png]` |
-| A bare "success" after an edit leads to re-reads (15–27% vs 9–12% when a diff is returned) | `Successfully replaced 2 block(s) in m.py.` | The changed lines with line numbers (pi's own diff, capped at 3,000 chars) |
+| A bare "success" after an edit leads to re-reads (15–27% vs 9–12% when a diff is returned) | `Successfully replaced 2 block(s) in m.py.` | The new lines with their new-file line numbers and one context line (capped at 800 chars, `OPPI_EDIT_SNIPPET_CHARS`) |
+| Edits failed more often than with other harnesses, mostly on indentation; pi names only the first missing edit | pi's error names the first miss only | Every edit whose oldText is not in the file is named, with the closest lines in the file and their line numbers; the error says the file is unchanged |
+| More `cat`/`sed` reads and one tool call per model call: extra turns | pi's prompt steers reads to its read tool | The prompt asks for the read tool over whole sections, independent calls in one response, and tests and builds in the foreground |
 | Multi-edit saves calls (pi and openclaw ≈1.6 edits per call) | `edits[]` | Kept, with a shorter schema and a prompt line asking for one call per file |
 | Silent or vague argument errors (qwen-code `read_file {"path"}` → `""`) | Rejects `file_path`, `cmd`, `old_string`, `timeoutSeconds` (ignored silently) | Accepts these aliases. A missing argument is reported with every parameter the tool takes |
 | Fixed overhead per call drives cost (pi 2.0k tokens vs 5.6–21.8k) | System prompt + tools ≈ 1,480 tokens (includes a Pi-documentation block) | ≈ 820 tokens |
@@ -53,7 +55,7 @@ pi install npm:@huggingface/oppi@0.1.0          # once published: npm publish --
 oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` changes every Pi session;
 prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
 
-Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000),
+Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000), `OPPI_EDIT_SNIPPET_CHARS` (default 800),
 `OPPI_OUTPUT_DIR` (default `/tmp/oppi-output`), `OPPI_MAX_AUTO_CONTINUE` (auto-continuations per user turn after a
 failed or truncated run, default 3).
 

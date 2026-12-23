@@ -13,7 +13,8 @@
  *   read   Pi's read, but an image result names its file, and an approximate path is resolved
  *          through pi-fff first. A fuzzy pick adds a note to the result, so a wrong pick is
  *          visible. Exact paths cost nothing.
- *   edit   Pi's multi-edit, but the result shows the changed lines (no bare "success").
+ *   edit   Pi's multi-edit, but the result shows the new lines with their line numbers (no bare
+ *          "success"); a failed call names every edit not found, with the closest lines in the file.
  *   write  Pi's write, but the result says what was written.
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
@@ -25,6 +26,7 @@
  * Settings: <agentDir>/extensions/oppi.json, with environment variables winning over the file.
  *   bashTimeoutSecs / OPPI_BASH_TIMEOUT   seconds before a command is stopped (default 300)
  *   maxOutputChars / OPPI_MAX_OUTPUT_CHARS  output chars kept in the result (default 12000)
+ *   editSnippetChars / OPPI_EDIT_SNIPPET_CHARS  new lines kept from an edit result (default 800)
  *   outputDir / OPPI_OUTPUT_DIR            where full output files go (default /tmp/oppi-output)
  *   fffRead / OPPI_FFF_READ=0              fuzzy-path read (default on)
  *   fffPath / OPPI_FFF_PATH                pi-fff module (default <agentDir>/npm/node_modules/pi-fff/src/fff.ts)
@@ -34,7 +36,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
 	createEditToolDefinition,
 	createReadToolDefinition,
@@ -70,7 +72,7 @@ const str = (name: string, key: string, fallback: string) => {
 const OUTPUT_DIR = str("OPPI_OUTPUT_DIR", "outputDir", "/tmp/oppi-output");
 const MAX_AUTO_CONTINUE = num("OPPI_MAX_AUTO_CONTINUE", "maxAutoContinue", 3);
 const KILL_GRACE_MS = 2_000;
-const EDIT_SNIPPET_CHARS = 3_000;
+const EDIT_SNIPPET_CHARS = num("OPPI_EDIT_SNIPPET_CHARS", "editSnippetChars", 800);
 
 // fff path resolution for read: on by default; disable with "fffRead": false or OPPI_FFF_READ=0.
 // The package root only exports the extension default, so FffRuntime comes from the src submodule.
@@ -124,10 +126,11 @@ export function systemPrompt(cwd: string, contextFiles: { path: string; content:
 
 Tools: bash, read, edit, write.
 - bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
-- Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
-- read: view a file (offset/limit for long ones) or an image.
+- Run tests and builds in the foreground, with a larger timeout if they need it, so you see their result. Only servers and daemons go in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
+- read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices (offset/limit for long ones).
 - edit: exact-text replacements in one file; put several changes to a file in one call.
 - write: create or overwrite a file.
+- When calls do not depend on each other (reads, searches), make them together in one response.
 
 Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`,
 	];
@@ -596,13 +599,129 @@ const editSchema = Type.Object({
 	),
 });
 
+/**
+ * Pi's diff (- old, + new, 4 context lines, line numbers) cut to what the model does not already have:
+ * the new lines with their numbers and one line of context on each side. The removed lines are the
+ * model's own oldText. A gap between hunks is shown as "...".
+ */
+export function compactDiff(diff: string, limit = EDIT_SNIPPET_CHARS): string {
+	// Pi numbers context lines by the old file; renumber them by the new file, as the + lines are.
+	let shift = 0;
+	const lines = diff
+		.split("\n")
+		.filter((line) => line !== "")
+		.map((line) => {
+			const m = /^([ +-])(\s*)(\d+)( .*|)$/.exec(line);
+			if (!m) return line;
+			if (m[1] === "+") shift++;
+			else if (m[1] === "-") shift--;
+			else {
+				const renumbered = String(Number(m[3]) + shift);
+				return ` ${renumbered.padStart(m[2].length + m[3].length, " ")}${m[4]}`;
+			}
+			return line;
+		});
+	const kind = (line: string) => (line.startsWith("+") ? "+" : line.startsWith("-") ? "-" : " ");
+	const keep = lines.map((line, i) => {
+		const k = kind(line);
+		if (k === "+") return true;
+		if (k === "-") return false;
+		if (/^\s+\.\.\.\s*$/.test(line)) return false;
+		const near = (j: number) => j >= 0 && j < lines.length && kind(lines[j]) !== " ";
+		return near(i - 1) || near(i + 1);
+	});
+	const out: string[] = [];
+	let gap = false;
+	lines.forEach((line, i) => {
+		if (!keep[i]) {
+			gap = out.length > 0;
+			return;
+		}
+		if (gap && kind(line) !== "+" && out[out.length - 1] !== "...") out.push("...");
+		gap = false;
+		out.push(line);
+	});
+	let text = out.join("\n");
+	if (text.length > limit) {
+		const cut = text.lastIndexOf("\n", limit);
+		text = `${text.slice(0, cut > limit / 2 ? cut : limit)}\n[... cut; read the file to see the rest]`;
+	}
+	return text;
+}
+
+const lineKey = (line: string) => line.trim().replace(/\s+/g, " ");
+
+/**
+ * Why an edit's oldText was not found, and where the file has something close: the best window of
+ * lines by matching lines (whitespace ignored), shown with line numbers as the file has them.
+ */
+export function closestMatch(content: string, oldText: string, maxLines = 12): string | undefined {
+	const fileLines = content.split("\n");
+	const want = oldText.replace(/\n$/, "").split("\n");
+	const keys = want.map(lineKey);
+	const anchor = keys.findIndex((k) => k.length >= 3);
+	if (anchor === -1) return undefined;
+	let best = -1;
+	let bestScore = 0;
+	for (let i = 0; i < fileLines.length; i++) {
+		if (lineKey(fileLines[i]) !== keys[anchor]) continue;
+		const start = i - anchor;
+		let score = 0;
+		for (let j = 0; j < keys.length; j++) if (start + j >= 0 && start + j < fileLines.length && lineKey(fileLines[start + j]) === keys[j]) score++;
+		if (score > bestScore) [best, bestScore] = [start, score];
+	}
+	if (best === -1) {
+		// no line matches the anchor: look for the first line as a substring (a renamed or rewrapped line)
+		const needle = keys[anchor].slice(0, 40);
+		const at = fileLines.findIndex((line) => lineKey(line).includes(needle));
+		if (at === -1) return undefined;
+		best = Math.max(0, at - anchor);
+	}
+	const from = Math.max(0, best);
+	const to = Math.min(fileLines.length, from + Math.min(Math.max(want.length, 3), maxLines));
+	const width = String(to).length;
+	const shown = fileLines.slice(from, to).map((line, k) => `${String(from + k + 1).padStart(width, " ")}| ${line.replace(/\t/g, "→\t")}`);
+	const sameOnTrim = bestScore === keys.length && bestScore > 0;
+	const why = sameOnTrim ? "The same lines are there with different indentation or spacing" : `Closest lines (${bestScore}/${keys.length} lines match ignoring whitespace)`;
+	return `${why}, lines ${from + 1}-${to} (tabs shown as →):\n${shown.join("\n")}`;
+}
+
+const stripTrailing = (text: string) => text.replace(/[ \t]+$/gm, "");
+
+/**
+ * Pi's edit error, plus for every edit whose oldText is not in the file (Pi names only the first):
+ * which one, and the closest lines. Pi applies all edits or none, so the error also says the file is
+ * unchanged.
+ */
+function editFailure(error: unknown, params: any, cwd: string): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (!/Could not find/.test(message) || typeof params?.path !== "string" || !Array.isArray(params?.edits)) return message;
+	let content: string;
+	try {
+		const path = params.path.startsWith("~/") ? join(process.env.HOME || "", params.path.slice(2)) : params.path;
+		content = readFileSync(isAbsolute(path) ? path : resolve(cwd, path), "utf8").replace(/\r\n/g, "\n");
+	} catch {
+		return message;
+	}
+	const plain = stripTrailing(content);
+	const notes: string[] = [];
+	params.edits.forEach((edit: any, i: number) => {
+		const oldText = String(edit?.oldText ?? "").replace(/\r\n/g, "\n");
+		if (oldText && (content.includes(oldText) || plain.includes(stripTrailing(oldText)))) return;
+		const hint = oldText ? closestMatch(content, oldText) : undefined;
+		notes.push(`edits[${i}] not found.${hint ? ` ${hint}` : " No similar lines in the file; read it again."}`);
+	});
+	if (notes.length === 0) return message;
+	return `${message} No edit was applied; the file is unchanged.\n${notes.join("\n")}`;
+}
+
 function editTool(cwd: string) {
 	const base = createEditToolDefinition(cwd);
 	return {
 		...base,
 		parameters: editSchema,
 		description:
-			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the changed lines.",
+			"Edit one file by exact text replacement. Each edits[].oldText must match exactly once in the original file (keep it small but unique); edits must not overlap. Put all changes to one file in a single call. The result shows the new lines with their line numbers.",
 		prepareArguments: (args: unknown) => {
 			let out = alias(args, PATH_ALIASES) as Record<string, any>;
 			out = alias(out, { old_string: "oldText", new_string: "newText", old_str: "oldText", new_str: "newText", old: "oldText", new: "newText" }) as Record<string, any>;
@@ -612,12 +731,16 @@ function editTool(cwd: string) {
 			return requireArgs("edit", prepared, { path: "string", edits: "list of {oldText, newText}" }, ["path", "edits"]);
 		},
 		async execute(id: string, params: any, abort: any, onUpdate: any, ctx: any) {
-			const result: any = await base.execute(id, params, abort, onUpdate, ctx);
+			let result: any;
+			try {
+				result = await base.execute(id, params, abort, onUpdate, ctx);
+			} catch (error) {
+				throw new Error(editFailure(error, params, ctx?.cwd || cwd));
+			}
 			const diff: string = result.details?.diff ?? "";
-			let snippet = diff.length > EDIT_SNIPPET_CHARS ? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]` : diff;
-			snippet = snippet ? `\n${snippet}` : "";
+			const snippet = diff ? `\n${compactDiff(diff)}` : "";
 			const n = params.edits?.length ?? 1;
-			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). Changed lines (- old, + new):${snippet}` }] };
+			return { ...result, content: [{ type: "text", text: `Edited ${params.path} (${n} replacement${n === 1 ? "" : "s"}). New lines:${snippet}` }] };
 		},
 	};
 }

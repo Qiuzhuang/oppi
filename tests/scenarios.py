@@ -86,20 +86,20 @@ SCENARIOS = {
         turns=[{"tool_calls": [bash("echo hi")]},
                {"error": {"message": "invalid_request_error", "status": 400}},
                {"content": "done"}],
-        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+        post="ls /out/requests | wc -l; grep '\"type\":\"message_end\"' /out/pi.jsonl | grep -c '\"stopReason\":\"stop\"'"),
     # the output is cut off by the token limit: pi settles; oppi auto-continues
     "length_resume": dict(
         turns=[{"tool_calls": [bash("echo hi")]},
                {"content": "truncated", "finish": "length"},
                {"content": "done"}],
-        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+        post="ls /out/requests | wc -l; grep '\"type\":\"message_end\"' /out/pi.jsonl | grep -c '\"stopReason\":\"stop\"'"),
     # the provider cuts the output below the token limit: pi omits the failed attempt and tries to
     # compact, cannot, and settles; oppi must still see the length stop and auto-continue
     "length_recoverable": dict(
         turns=[{"tool_calls": [bash("echo hi")]},
                {"content": "truncated below the limit", "finish": "length", "completion_tokens": 10},
                {"content": "done"}],
-        post="ls /out/requests | wc -l; grep -c '\"stopReason\":\"stop\"' /out/pi.jsonl"),
+        post="ls /out/requests | wc -l; grep '\"type\":\"message_end\"' /out/pi.jsonl | grep -c '\"stopReason\":\"stop\"'"),
     # a context overflow error: the same context fails again, so oppi must not auto-continue
     "overflow_error": dict(
         turns=[{"error": {"message": "prompt is too long: 213462 tokens > 200000 maximum", "status": 400}}] * 5,
@@ -122,6 +122,16 @@ SCENARIOS = {
     "error_resume_bounded": dict(
         turns=[{"error": {"message": "invalid_request_error", "status": 400}}] * 5,
         post="ls /out/requests | wc -l"),
+    # an edit with one wrong-indentation oldText and one absent: the call fails all-or-nothing;
+    # oppi names every miss with the closest lines, pi names only the first
+    "edit_hint": dict(
+        setup="printf 'def f(x):\\n    if x:\\n        return 1\\n    return 2\\n' > m.py",
+        turns=[{"tool_calls": [{"name": "edit", "arguments": {"path": "m.py", "edits": [
+            {"oldText": "if x:\n    return 1", "newText": "if x:\n    return 10"},
+            {"oldText": "return 2", "newText": "return 20"},
+            {"oldText": "zzz qqq", "newText": "y"}]}}]},
+               {"content": "done"}],
+        post="cat m.py; grep -o 'edits\[[0-9]*\] not found' /out/pi.jsonl | sort -u | wc -l"),
 }
 
 # optional per-harness expectations, printed as CHECK ok/FAIL: {harness: {"post": [exact tokens], "min_requests": n}}
@@ -134,6 +144,9 @@ EXPECT = {
     "silent_stop": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_toolcall": {"pi": {"post": ["3", "0"]}, "oppi": {"post": ["3", "0"]}},
     "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
+    # file unchanged (all-or-nothing), and the count of "not found" notes in the transcript
+    "edit_hint": {"pi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "0"]},
+                  "oppi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "2"]}},
 }
 
 
