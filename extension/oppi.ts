@@ -565,7 +565,7 @@ function bashTool() {
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.running)
 				notes.push(
-					`[still running after ${formatSeconds(timeoutS)}: the command was not stopped. It keeps running in the background as process group ${run.pgid}, and its output keeps going to ${run.outputFile}. Do not run it again: poll it with tail -5 ${run.outputFile} or grep its result there, and stop it with kill -TERM -${run.pgid} if it is not needed.]`,
+					`[still running after ${formatSeconds(timeoutS)}: the command was not stopped. It keeps running in the background as process group ${run.pgid}, and its output keeps going to ${run.outputFile}. Do not run it again: poll it with tail -5 ${run.outputFile} or grep its result there, and stop it with kill -KILL -${run.pgid} if it is not needed.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (!run.running && !run.aborted && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
