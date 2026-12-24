@@ -53,6 +53,14 @@ SCENARIOS = {
                {"tool_calls": [bash("sleep 12; echo tick")]},
                {"content": "done"}],
         post="ls /tmp/oppi-output/run-*.log 2>/dev/null | wc -l; cat /tmp/oppi-output/run-*.log 2>/dev/null"),
+    # the cap: with a 3 s default the command is stopped at 6 s, so the log holds "begin" but not
+    # "done"; pi has no timeout and runs the command to the end, leaving no log at all
+    "timeout_cap": dict(
+        env={"OPPI_BASH_TIMEOUT": "3"},
+        turns=[{"tool_calls": [bash("echo begin; sleep 12; echo done")]},
+               {"tool_calls": [bash("sleep 8; echo tick", timeout=30)]},
+               {"content": "done"}],
+        post="cat /tmp/oppi-output/run-*.log 2>/dev/null | tr '\\n' ' '"),
     # long output: an error near the start and one at the end
     "long_output": dict(
         turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
@@ -155,6 +163,9 @@ EXPECT = {
     # pi stops the command at its timeout and leaves no log; oppi leaves the command running and its
     # log keeps the result
     "timeout_continues": {"pi": {"post": ["0"]}, "oppi": {"post": ["1", "begin", "done"]}},
+    # the cap stops the command at 2 × the timeout: oppi's log has "begin" only; pi ran it to the end
+    # and wrote no log
+    "timeout_cap": {"pi": {"post": []}, "oppi": {"post": ["begin"]}},
     # file unchanged (all-or-nothing), and the count of "not found" notes in the transcript
     "edit_hint": {"pi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "0"]},
                   "oppi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "2"]}},

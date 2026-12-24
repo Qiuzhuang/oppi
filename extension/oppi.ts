@@ -6,10 +6,12 @@
  *
  *   bash   default timeout, stated in the tool description and in the result; at the timeout the
  *          call returns and the command keeps running in its own process group, so no work is lost
- *          and the model polls the log instead of running the command again; an abort stops the
- *          foreground command, background jobs (`cmd &`, nohup, setsid, daemons) keep running;
- *          output goes to a file, so a chatty background job can neither block the call nor die of
- *          SIGPIPE, and the file is read with a bound (head and tail chunks for big outputs);
+ *          and the model polls the log instead of running the command again; a command is stopped at
+ *          2 × the timeout (never less than the default), so a dead loop cannot run forever; an
+ *          abort stops the foreground command, background jobs (`cmd &`, nohup, setsid, daemons)
+ *          keep running; output goes to a file, so a chatty background job can neither block the
+ *          call nor die of SIGPIPE, and the file is read with a bound (head and tail chunks for big
+ *          outputs);
  *          long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the full output saved
  *          and a `sed -n` hint; carriage-return progress bars are collapsed.
  *   read   Pi's read, but an image result names its file, and an approximate path is resolved
@@ -320,6 +322,41 @@ async function stopForeground(pgid: number, exited: () => boolean): Promise<void
 	signal(pgid, "SIGKILL"); // the shell itself
 }
 
+/** The cap for a command that outlived its timeout: 2 × the timeout, never less than the default, so
+ * a short timeout does not cut a long task short. */
+const capFor = (timeoutS: number) => Math.max(2 * timeoutS, DEFAULT_TIMEOUT_S);
+
+/** The start time of a process (field 22 of /proc/PID/stat), as a string; undefined when it is gone. */
+function procStart(pid: number): string | undefined {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The cap: after `seconds`, stop the command that outlived its timeout. It runs in its own session, so
+ * it outlives this call and this session. It checks that the process group is still the same one (the
+ * start time of its leader), so a recycled pid is not killed, and it leaves background jobs alone:
+ * they ignore SIGINT and SIGQUIT, the same test stopForeground uses.
+ */
+function capWatchdog(pgid: number, start: string, seconds: number): string {
+	return `sleep ${seconds}
+[ -r /proc/${pgid}/stat ] || exit 0
+[ "$(sed 's/.*) //' /proc/${pgid}/stat | cut -d' ' -f20)" = "${start}" ] || exit 0
+for d in /proc/[0-9]*; do
+  p=\${d#/proc/}
+  [ -r "$d/stat" ] || continue
+  [ "$(sed 's/.*) //' "$d/stat" | cut -d' ' -f3)" = "${pgid}" ] || continue
+  m=$(sed -n 's/^SigIgn:[[:space:]]*//p' "$d/status" 2>/dev/null)
+  [ -n "$m" ] || continue
+  [ $(( 0x$m & 6 )) -eq 6 ] && continue
+  kill -KILL "$p" 2>/dev/null
+done`;
+}
+
 let runCounter = 0;
 
 interface ShellRun {
@@ -333,6 +370,8 @@ interface ShellRun {
 	pgid: number;
 	// the call stopped waiting at the timeout: the command is still running in its process group
 	running: boolean;
+	// seconds left before the cap stops it (0 when the command is not running)
+	capSeconds: number;
 }
 
 async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
@@ -364,6 +403,18 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const timer = setTimeout(() => {
 		if (exited) return; // the command finished at the same moment the timer fired
 		child.unref(); // a one-shot run must be able to exit while the command still runs
+		// the cap: a dead loop is stopped here instead of running until the machine reboots.
+		const capS = capFor(timeoutS);
+		const start = procStart(pgid);
+		if (start !== undefined) {
+			const watchdog = spawn("sh", ["-c", capWatchdog(pgid, start, Math.max(1, Math.round(capS - timeoutS)))], {
+				cwd,
+				detached: true,
+				stdio: "ignore",
+				env: process.env,
+			});
+			watchdog.unref();
+		}
 		detach();
 	}, timeoutS * 1000);
 	const onAbort = () => {
@@ -381,8 +432,8 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 		// size snapshot: background jobs may keep appending after this
 		const size = statSync(outputFile).size;
 		const seconds = (Date.now() - started) / 1000;
-		if (outcome === null) return { exitCode: null, signal: null, timedOut: true, aborted, seconds, outputFile, size, pgid, running: true };
-		return { exitCode: outcome.code, signal: outcome.sig, timedOut: false, aborted, seconds, outputFile, size, pgid, running: false };
+		if (outcome === null) return { exitCode: null, signal: null, timedOut: true, aborted, seconds, outputFile, size, pgid, running: true, capSeconds: Math.max(1, Math.round(capFor(timeoutS) - timeoutS)) };
+		return { exitCode: outcome.code, signal: outcome.sig, timedOut: false, aborted, seconds, outputFile, size, pgid, running: false, capSeconds: 0 };
 	} finally {
 		clearTimeout(timer);
 		abort?.removeEventListener("abort", onAbort);
@@ -565,7 +616,7 @@ function bashTool() {
 			if (run.aborted) notes.push("[command aborted]");
 			else if (run.running)
 				notes.push(
-					`[still running after ${formatSeconds(timeoutS)}: the command was not stopped. It keeps running in the background as process group ${run.pgid}, and its output keeps going to ${run.outputFile}. Do not run it again: poll it with tail -5 ${run.outputFile} or grep its result there, and stop it with kill -KILL -${run.pgid} if it is not needed.]`,
+					`[still running after ${formatSeconds(timeoutS)}: the command was not stopped. It keeps running in the background as process group ${run.pgid}, and its output keeps going to ${run.outputFile}. It will be stopped after another ${formatSeconds(run.capSeconds)} if it has not finished. Do not run it again: poll it with tail -5 ${run.outputFile} or grep its result there, and stop it yourself with kill -KILL -${run.pgid} if it is not needed.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
 			if (!run.running && !run.aborted && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
@@ -573,7 +624,7 @@ function bashTool() {
 			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
 			return {
 				content: [{ type: "text" as const, text }],
-				details: { exitCode: run.exitCode, timedOut: run.timedOut, running: run.running, seconds: run.seconds, fullOutputPath: shaped.fullOutputPath, outputFile: run.outputFile, pgid: run.pgid },
+				details: { exitCode: run.exitCode, timedOut: run.timedOut, running: run.running, seconds: run.seconds, fullOutputPath: shaped.fullOutputPath, outputFile: run.outputFile, pgid: run.pgid, capSeconds: run.capSeconds },
 				isError: run.aborted || (!run.running && run.exitCode !== 0),
 			};
 		},
