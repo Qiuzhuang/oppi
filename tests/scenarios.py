@@ -61,6 +61,13 @@ SCENARIOS = {
                {"tool_calls": [bash("sleep 8; echo tick", timeout=30)]},
                {"content": "done"}],
         post="cat /tmp/oppi-output/run-*.log 2>/dev/null | tr '\\n' ' '"),
+    # the cap stops the foreground part of a command, but the nohup job it started lives on
+    "timeout_cap_keeps_bg": dict(
+        env={"OPPI_BASH_TIMEOUT": "2"},
+        turns=[{"tool_calls": [bash("nohup sleep 30 > /dev/null 2>&1 & echo started; sleep 12")]},
+               {"tool_calls": [bash("sleep 6; pgrep -f '^sleep 30$' > /dev/null && echo ALIVE || echo DEAD", timeout=30)]},
+               {"content": "done"}],
+        post="pgrep -f '^sleep 30$' > /dev/null && echo ALIVE || echo DEAD"),
     # long output: an error near the start and one at the end
     "long_output": dict(
         turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
@@ -166,6 +173,8 @@ EXPECT = {
     # the cap stops the command at 2 × the timeout: oppi's log has "begin" only; pi ran it to the end
     # and wrote no log
     "timeout_cap": {"pi": {"post": []}, "oppi": {"post": ["begin"]}},
+    # the nohup job of a capped command survives the cap in both harnesses
+    "timeout_cap_keeps_bg": {"pi": {"post": ["ALIVE"]}, "oppi": {"post": ["ALIVE"]}},
     # file unchanged (all-or-nothing), and the count of "not found" notes in the transcript
     "edit_hint": {"pi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "0"]},
                   "oppi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "2"]}},

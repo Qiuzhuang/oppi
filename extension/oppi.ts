@@ -413,6 +413,7 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 				stdio: "ignore",
 				env: process.env,
 			});
+			watchdog.on("error", () => {}); // a failed spawn (a deleted cwd, no fork) must not crash the session
 			watchdog.unref();
 		}
 		detach();
@@ -588,7 +589,7 @@ function bashTool() {
 	return {
 		name: "bash",
 		label: "bash",
-		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. After ${DEFAULT_TIMEOUT_S}s (or timeout) the call returns and the command keeps running in the background, with its output in a log file named in the result; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
+		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. After ${DEFAULT_TIMEOUT_S}s (or timeout) the call returns and the command keeps running in the background, with its output in a log file named in the result; it is stopped at 2 × the timeout (never less than the default). Background jobs (cmd > log 2>&1 &) keep running and are never stopped by the cap. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
 		promptSnippet: "Run bash commands",
 		parameters: bashSchema,
 		prepareArguments: (args: unknown) => {
