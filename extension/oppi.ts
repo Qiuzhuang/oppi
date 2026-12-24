@@ -4,10 +4,12 @@
  * Load with `pi --extension oppi.ts` (or the `oppi` launcher). One self-contained file, so a harness
  * runner only has to upload it. It replaces Pi's four default tools and its system prompt:
  *
- *   bash   default timeout, stated in the tool description and in the result; on timeout only the
- *          foreground command is stopped, background jobs (`cmd &`, nohup, setsid, daemons) keep
- *          running; output goes to a file, so a chatty background job can neither block the call nor
- *          die of SIGPIPE, and the file is read with a bound (head and tail chunks for big outputs);
+ *   bash   default timeout, stated in the tool description and in the result; at the timeout the
+ *          call returns and the command keeps running in its own process group, so no work is lost
+ *          and the model polls the log instead of running the command again; an abort stops the
+ *          foreground command, background jobs (`cmd &`, nohup, setsid, daemons) keep running;
+ *          output goes to a file, so a chatty background job can neither block the call nor die of
+ *          SIGPIPE, and the file is read with a bound (head and tail chunks for big outputs);
  *          long output keeps 1/3 head + 2/3 tail, cut on line boundaries, with the full output saved
  *          and a `sed -n` hint; carriage-return progress bars are collapsed.
  *   read   Pi's read, but an image result names its file, and an approximate path is resolved
@@ -125,7 +127,7 @@ export function systemPrompt(cwd: string, contextFiles: { path: string; content:
 		`You are oppi, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
 
 Tools: bash, read, edit, write.
-- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command is stopped after ${DEFAULT_TIMEOUT_S}s unless you pass a larger timeout (seconds). Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
+- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command that runs longer than ${DEFAULT_TIMEOUT_S}s keeps running in the background: the call returns its log path, so poll the log instead of running the command again. Pass a larger timeout (seconds) to wait longer. Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
 - Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
 - read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices (offset/limit for long ones).
 - edit: exact-text replacements in one file; put several changes to a file in one call.
@@ -328,6 +330,9 @@ interface ShellRun {
 	seconds: number;
 	outputFile: string;
 	size: number;
+	pgid: number;
+	// the call stopped waiting at the timeout: the command is still running in its process group
+	running: boolean;
 }
 
 async function runShell(command: string, cwd: string, timeoutS: number, abort?: AbortSignal): Promise<ShellRun> {
@@ -340,7 +345,6 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 	const child = spawn("bash", ["-c", command], { cwd, detached: true, stdio: ["ignore", fd, fd], env: process.env });
 	closeSync(fd);
 	let exited = false;
-	let timedOut = false;
 	let aborted = false;
 	const done = new Promise<{ code: number | null; sig: NodeJS.Signals | null }>((resolve, reject) => {
 		child.once("error", reject);
@@ -350,26 +354,35 @@ async function runShell(command: string, cwd: string, timeoutS: number, abort?: 
 		});
 	});
 	const pgid = child.pid as number;
+	// At the timeout the call stops waiting and the command keeps running: it has its own process
+	// group and writes to a file, so the work is not lost and the model polls the log. Only an abort
+	// stops it.
+	let detach = () => {};
+	const timeout = new Promise<null>((resolve) => {
+		detach = () => resolve(null);
+	});
 	const timer = setTimeout(() => {
 		if (exited) return; // the command finished at the same moment the timer fired
-		timedOut = true;
-		void stopForeground(pgid, () => exited);
+		child.unref(); // a one-shot run must be able to exit while the command still runs
+		detach();
 	}, timeoutS * 1000);
 	const onAbort = () => {
 		aborted = true;
-		signal(-pgid, "SIGKILL");
+		void stopForeground(pgid, () => exited);
 	};
 	abort?.addEventListener("abort", onAbort, { once: true });
 	if (abort?.aborted) {
 		// the signal was already aborted before the listener was added
 		aborted = true;
-		signal(-pgid, "SIGKILL");
+		void stopForeground(pgid, () => exited);
 	}
 	try {
-		const { code, sig } = await done;
+		const outcome = await Promise.race([done, timeout]);
 		// size snapshot: background jobs may keep appending after this
 		const size = statSync(outputFile).size;
-		return { exitCode: code, signal: sig, timedOut, aborted, seconds: (Date.now() - started) / 1000, outputFile, size };
+		const seconds = (Date.now() - started) / 1000;
+		if (outcome === null) return { exitCode: null, signal: null, timedOut: true, aborted, seconds, outputFile, size, pgid, running: true };
+		return { exitCode: outcome.code, signal: outcome.sig, timedOut: false, aborted, seconds, outputFile, size, pgid, running: false };
 	} finally {
 		clearTimeout(timer);
 		abort?.removeEventListener("abort", onAbort);
@@ -524,7 +537,7 @@ function bashTool() {
 	return {
 		name: "bash",
 		label: "bash",
-		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after ${DEFAULT_TIMEOUT_S}s unless timeout is set; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
+		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. After ${DEFAULT_TIMEOUT_S}s (or timeout) the call returns and the command keeps running in the background, with its output in a log file named in the result; background jobs (cmd > log 2>&1 &) keep running. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
 		promptSnippet: "Run bash commands",
 		parameters: bashSchema,
 		prepareArguments: (args: unknown) => {
@@ -542,25 +555,26 @@ function bashTool() {
 			if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 			const run = await runShell(params.command, cwd, timeoutS, abort);
 			const shaped = shapeOutput(run.outputFile, run.size);
-			if (shaped.fullOutputPath !== run.outputFile) {
+			// a running command still writes to its log: keep the file, the note points at it
+			if (!run.running && shaped.fullOutputPath !== run.outputFile) {
 				try {
 					unlinkSync(run.outputFile);
 				} catch {}
 			}
 			const notes: string[] = [];
 			if (run.aborted) notes.push("[command aborted]");
-			else if (run.timedOut)
+			else if (run.running)
 				notes.push(
-					`[timed out after ${formatSeconds(timeoutS)}: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or in the background (nohup CMD > /tmp/NAME.log 2>&1 &) and check the log.]`,
+					`[still running after ${formatSeconds(timeoutS)}: the command was not stopped. It keeps running in the background as process group ${run.pgid}, and its output keeps going to ${run.outputFile}. Do not run it again: poll it with tail -5 ${run.outputFile} or grep its result there, and stop it with kill -TERM -${run.pgid} if it is not needed.]`,
 				);
 			else if (run.exitCode !== 0) notes.push(run.exitCode === null ? `[killed by ${run.signal}]` : `[exit code ${run.exitCode}]`);
-			if (!run.timedOut && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
+			if (!run.running && !run.aborted && run.seconds >= 30) notes.push(`[took ${formatSeconds(run.seconds)}]`);
 			const body = shaped.text.trim() === "" ? "(no output)" : shaped.text.replace(/\n+$/, "");
 			const text = notes.length ? `${body}\n${notes.join(" ")}` : body;
 			return {
 				content: [{ type: "text" as const, text }],
-				details: { exitCode: run.exitCode, timedOut: run.timedOut, seconds: run.seconds, fullOutputPath: shaped.fullOutputPath },
-				isError: run.aborted || run.timedOut || run.exitCode !== 0,
+				details: { exitCode: run.exitCode, timedOut: run.timedOut, running: run.running, seconds: run.seconds, fullOutputPath: shaped.fullOutputPath, outputFile: run.outputFile, pgid: run.pgid },
+				isError: run.aborted || (!run.running && run.exitCode !== 0),
 			};
 		},
 	};

@@ -41,10 +41,18 @@ SCENARIOS = {
                {"tool_calls": [bash("curl -s -o /dev/null -w '%{http_code}' localhost:8001; echo")]},
                {"content": "done"}],
         post="curl -s -o /dev/null -w 'after-exit:%{http_code}' localhost:8001 || echo after-exit:DEAD"),
-    # no timeout given: oppi stops it at its default (OPPI_BASH_TIMEOUT=5 here), pi waits until the run is killed
+    # no timeout given: at its default (OPPI_BASH_TIMEOUT=5 here) oppi returns and leaves the command
+    # running; pi waits until the run is killed
     "hang_no_timeout": dict(
         turns=[{"tool_calls": [bash("echo begin; sleep 400")]}, {"content": "done"}],
         env={"OPPI_BASH_TIMEOUT": "5"}, run_timeout=25),
+    # a command that outlives its timeout: pi stops it and the work is lost; oppi returns at the
+    # timeout and leaves the command running, so its log still holds the result
+    "timeout_continues": dict(
+        turns=[{"tool_calls": [bash("echo begin; sleep 8; echo done", timeout=2)]},
+               {"tool_calls": [bash("sleep 12; echo tick")]},
+               {"content": "done"}],
+        post="ls /tmp/oppi-output/run-*.log 2>/dev/null | wc -l; cat /tmp/oppi-output/run-*.log 2>/dev/null"),
     # long output: an error near the start and one at the end
     "long_output": dict(
         turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
@@ -144,6 +152,9 @@ EXPECT = {
     "silent_stop": {"pi": {"post": ["2", "0"]}, "oppi": {"post": ["3", "1"]}},
     "length_toolcall": {"pi": {"post": ["3", "0"]}, "oppi": {"post": ["3", "0"]}},
     "error_resume_bounded": {"pi": {"post": ["1"]}, "oppi": {"post": ["4"]}},
+    # pi stops the command at its timeout and leaves no log; oppi leaves the command running and its
+    # log keeps the result
+    "timeout_continues": {"pi": {"post": ["0"]}, "oppi": {"post": ["1", "begin", "done"]}},
     # file unchanged (all-or-nothing), and the count of "not found" notes in the transcript
     "edit_hint": {"pi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "0"]},
                   "oppi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "2"]}},
