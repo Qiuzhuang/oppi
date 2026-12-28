@@ -68,6 +68,12 @@ SCENARIOS = {
                {"tool_calls": [bash("sleep 6; pgrep -f '^sleep 30$' > /dev/null && echo ALIVE || echo DEAD", timeout=30)]},
                {"content": "done"}],
         post="pgrep -f '^sleep 30$' > /dev/null && echo ALIVE || echo DEAD"),
+    # the same call with the same result over and over: oppi notes the loop in the result from the
+    # 4th stale call and steers the model from the 6th; pi repeats it silently
+    "loop_steer": dict(
+        turns=[{"tool_calls": [bash("echo same")]} for _ in range(7)] + [{"content": "done"}],
+        post="grep -q 'oppi: loop:' /out/pi.jsonl && echo STEER || echo NO-STEER; "
+             "grep -q 'gave no new information' /out/pi.jsonl && echo NOTE || echo NO-NOTE"),
     # long output: an error near the start and one at the end
     "long_output": dict(
         turns=[{"tool_calls": [bash("echo 'FIRST: error: missing header foo.h'; seq 1 60000; echo 'LAST: Traceback: ValueError'; exit 2")]},
@@ -175,6 +181,8 @@ EXPECT = {
     "timeout_cap": {"pi": {"post": []}, "oppi": {"post": ["begin"]}},
     # the nohup job of a capped command survives the cap in both harnesses
     "timeout_cap_keeps_bg": {"pi": {"post": ["ALIVE"]}, "oppi": {"post": ["ALIVE"]}},
+    # oppi notes the repeated call and steers the model; pi repeats it silently
+    "loop_steer": {"pi": {"post": ["NO-STEER", "NO-NOTE"]}, "oppi": {"post": ["STEER", "NOTE"]}},
     # file unchanged (all-or-nothing), and the count of "not found" notes in the transcript
     "edit_hint": {"pi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "0"]},
                   "oppi": {"post": ["def", "f(x):", "if", "x:", "return", "1", "return", "2", "2"]}},

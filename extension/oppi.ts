@@ -26,6 +26,11 @@
  *          the token limit, or when a reply has no text and no tool call; it then waits for the
  *          user, which ends a task mid-work. At the settle boundary oppi asks for one more request
  *          in those cases, bounded per user turn. A context overflow error is not continued.
+ *   loop   a model can run the same tool call with the same result for hundreds of turns (session
+ *          01a2baa0: 476 turns of the same three greps, 2 h, stopped by the user). The result
+ *          carries a note from the 4th call in a row that gave no new information, and from the
+ *          6th oppi steers the model with a message of its own, then at each doubling. A command
+ *          with `sleep` in it is a poll, not a loop: 8 and 16.
  *
  * Settings: <agentDir>/extensions/oppi.json, with environment variables winning over the file.
  *   bashTimeoutSecs / OPPI_BASH_TIMEOUT   seconds before a command is stopped (default 300)
@@ -826,6 +831,92 @@ function writeTool(cwd: string) {
 	};
 }
 
+// ---------------------------------------------------------------------------------------------
+// Loops: the model runs the same tool call and gets the same result again and again.
+// ---------------------------------------------------------------------------------------------
+
+const LOOP_WINDOW = 24;
+const loopCalls: { key: string; result: string }[] = [];
+// consecutive calls whose call and result were already in the window: no new information
+let loopStale = 0;
+// the stale count at which the last steering message went out, 0 when the loop is broken
+let loopSteered = 0;
+
+/** FNV-1a over the text: a small stable id for a result, so the window keeps no result text. */
+function hashText(text: string): string {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 0x01000193) >>> 0;
+	}
+	return `${h.toString(16)}:${text.length}`;
+}
+
+/** The identity of a call: the tool name and its arguments, key order independent. */
+function callKey(tool: string, args: unknown): string {
+	const sort = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(sort);
+		if (value && typeof value === "object") return Object.fromEntries(Object.keys(value as object).sort().map((k) => [k, sort((value as any)[k])]));
+		return value;
+	};
+	return `${tool} ${JSON.stringify(sort(args))}`;
+}
+
+/** Reset for every user turn. */
+function resetLoop(): void {
+	loopCalls.length = 0;
+	loopStale = 0;
+	loopSteered = 0;
+}
+
+/**
+ * Pi's tool_result hook: a call whose arguments and result are already in the window gave nothing
+ * new. When the calls in a row like that reach 4 (a poll with `sleep`: 8), the result carries a
+ * note; from 6 (16) oppi steers the model with a message of its own (deliverAs steer, the same path
+ * as a user message while the run is streaming), then at each doubling. A call with a new result
+ * breaks the run, so a repeat that comes between progress is not a loop.
+ */
+function loopResult(pi: ExtensionAPI, event: any): any {
+	const blocks: any[] = Array.isArray(event?.content) ? event.content : [];
+	const text = blocks.filter((b) => b?.type === "text").map((b) => String(b.text ?? "")).join("\n");
+	const key = callKey(String(event?.toolName ?? ""), event?.input ?? {});
+	const result = hashText(text);
+	const before = loopCalls.filter((c) => c.key === key && c.result === result).length;
+	loopCalls.push({ key, result });
+	if (loopCalls.length > LOOP_WINDOW) loopCalls.splice(0, loopCalls.length - LOOP_WINDOW);
+	// A call that returns a result the window does not have yet is new information: the model is
+	// making progress, so a repeat of another call (git status between edits) is not a loop.
+	if (before === 0) {
+		loopStale = 0;
+		loopSteered = 0;
+		return undefined;
+	}
+	loopStale++;
+	const times = before + 1;
+	const poll = event?.toolName === "bash" && /\bsleep\b/.test(String(event?.input?.command ?? ""));
+	const noteAt = poll ? 8 : 4;
+	const steerAt = poll ? 16 : 6;
+	if (loopStale < noteAt) return undefined;
+	if (loopStale >= steerAt && loopStale >= loopSteered * 2) {
+		loopSteered = loopStale;
+		const call = key.length > 200 ? `${key.slice(0, 200)}…` : key;
+		pi.sendMessage?.(
+			{
+				customType: "oppi-loop",
+				content: `oppi: loop: your last ${loopStale} tool calls gave no new information, and this call with its result already ran ${times} times: ${call}\nDo not repeat it. Change the approach (a different command, path or file), or finish with what you have.`,
+				display: true,
+			},
+			{ deliverAs: "steer" },
+		);
+	}
+	return {
+		content: [
+			...blocks,
+			{ type: "text", text: `[the last ${loopStale} calls gave no new information, and this call with its result already ran ${times} times. Change the command or the path, or finish with what you have.]` },
+		],
+	};
+}
+
 export default function oppi(pi: ExtensionAPI) {
 	const cwd = process.cwd();
 	cleanOldFullLogs();
@@ -856,9 +947,13 @@ export default function oppi(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		autoContinues = 0;
 		lastAssistant = undefined;
+		resetLoop();
 		const options = event.systemPromptOptions ?? {};
 		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
 	});
+	// A model in a loop calls the same tool with the same arguments and gets the same result; the
+	// result gets a note, and a steering message tells it to move on.
+	pi.on("tool_result", (event: any) => loopResult(pi, event));
 	// Pi settles a run when a request fails after its automatic retries, or when the output is cut
 	// off by the token limit and the one compact-and-retry did not help; it then waits for the user,
 	// which ends a task mid-work. At the settle boundary, ask for one more request when the run
