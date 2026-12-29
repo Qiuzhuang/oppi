@@ -2,7 +2,7 @@
  * oppi: Pi with tools and a prompt rebuilt from the Harness Leaderboard trajectory findings.
  *
  * Load with `pi --extension oppi.ts` (or the `oppi` launcher). One self-contained file, so a harness
- * runner only has to upload it. It replaces Pi's four default tools and its system prompt:
+ * runner only has to upload it. It replaces Pi's four default tools and adds notes to Pi's prompt:
  *
  *   bash   default timeout, stated in the tool description and in the result; at the timeout the
  *          call returns and the command keeps running in its own process group, so no work is lost
@@ -20,6 +20,9 @@
  *   edit   Pi's multi-edit, but the result shows the new lines with their line numbers (no bare
  *          "success"); a failed call names every edit not found, with the closest lines in the file.
  *   write  Pi's write, but the result says what was written.
+ *   prompt oppi adds no preamble of its own. Pi core builds the whole prompt (preamble, tools, rules,
+ *          docs, AGENTS.md, <skills>, cwd), and oppi appends its notes as the addendum section. A
+ *          returned `systemPrompt` would replace the whole prompt and drop those sections.
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
  *   resume Pi settles a run when a request fails after its retries, when the output is cut off by
@@ -129,23 +132,15 @@ async function fffResolvePath(query: string, cwd: string): Promise<{ path: strin
 // System prompt
 // ---------------------------------------------------------------------------------------------
 
-export function systemPrompt(cwd: string, contextFiles: { path: string; content: string }[] = []): string {
-	const parts = [
-		`You are oppi, an autonomous coding agent working in a terminal. No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
-
-Tools: bash, read, edit, write.
-- bash: each call runs in a fresh shell in ${cwd} (cd does not carry over). A command that runs longer than ${DEFAULT_TIMEOUT_S}s keeps running in the background: the call returns its log path, so poll the log instead of running the command again. Pass a larger timeout (seconds) to wait longer. Output over ${MAX_OUTPUT_CHARS} chars keeps its start and end; the full output is saved to a file.
+// oppi's notes, the addendum section: what no tool description can say. The tool mechanics (timeout,
+// background log, output cap, edit batching) live in the oppi tool descriptions. Everything else in
+// the prompt is pi's: preamble, tools, every extension's guidelines, docs, AGENTS.md, <skills>, cwd.
+export function oppiNotes(): string {
+	return `- No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary.
 - Start servers and long jobs in the background: nohup CMD > /tmp/NAME.log 2>&1 & — they keep running after the call returns and after you finish.
-- read: view a file or an image. Use it rather than cat, head or sed, and read a whole section at once rather than many small slices (offset/limit for long ones).
-- edit: exact-text replacements in one file; put several changes to a file in one call.
-- write: create or overwrite a file.
+- read: read a whole section at once rather than many small slices.
 - When calls do not depend on each other (reads, searches), make them together in one response.
-
-Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`,
-	];
-	for (const file of contextFiles) parts.push(`Instructions from ${file.path}:\n${file.content}`);
-	parts.push(`Working directory: ${cwd}`);
-	return parts.join("\n\n");
+- Use the facts the task and its files give you (dates, versions, paths, data) over your own assumptions.`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -594,7 +589,7 @@ function bashTool() {
 	return {
 		name: "bash",
 		label: "bash",
-		description: `Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. After ${DEFAULT_TIMEOUT_S}s (or timeout) the call returns and the command keeps running in the background, with its output in a log file named in the result; it is stopped at 2 × the timeout (never less than the default). Background jobs (cmd > log 2>&1 &) keep running and are never stopped by the cap. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
+		description: `Run a bash command in a fresh shell in the working directory (cd does not carry over) and return its combined stdout and stderr. After ${DEFAULT_TIMEOUT_S}s (or timeout) the call returns and the command keeps running in the background, with its output in a log file named in the result: poll the log instead of running the command again. Pass a larger timeout (seconds) to wait longer. The command is stopped at 2 × the timeout (never less than the default). Background jobs (cmd > log 2>&1 &) keep running and are never stopped by the cap. Output over ${MAX_OUTPUT_CHARS} chars keeps the start and end, and the full output is saved to a file.`,
 		promptSnippet: "Run bash commands",
 		parameters: bashSchema,
 		prepareArguments: (args: unknown) => {
@@ -944,12 +939,16 @@ export default function oppi(pi: ExtensionAPI) {
 	pi.on("turn_end", (event: any) => {
 		if (event.message?.role === "assistant") lastAssistant = describe(event.message);
 	});
-	pi.on("before_agent_start", (event: any, ctx: any) => {
+	pi.on("before_agent_start", (event: any) => {
 		autoContinues = 0;
 		lastAssistant = undefined;
 		resetLoop();
 		const options = event.systemPromptOptions ?? {};
-		return { systemPrompt: systemPrompt((options.cwd ?? ctx?.cwd ?? cwd).replace(/\\/g, "/"), options.contextFiles ?? []) };
+		// Pi core builds the whole prompt from these options. oppi appends its notes as the addendum
+		// section, and keeps any addendum the user already set.
+		const notes = oppiNotes();
+		options.appendSystemPrompt = [options.appendSystemPrompt, notes].filter(Boolean).join("\n\n");
+		return undefined;
 	});
 	// A model in a loop calls the same tool with the same arguments and gets the same result; the
 	// result gets a note, and a steering message tells it to move on.

@@ -3,7 +3,7 @@
 # oppi
 
 oppi is [Pi](https://github.com/earendil-works/pi) 1.2.0 plus one Pi extension (`extension/oppi.ts`). The extension
-replaces Pi's four tools and its system prompt. Each change comes from a finding in the Harness Leaderboard
+replaces Pi's four tools and adds five notes to Pi's prompt. Each change comes from a finding in the Harness Leaderboard
 trajectories. Pi is installed exactly as the leaderboard installs it, from the same lockfile (`lock/`).
 
 The model, compaction, reasoning replay, sessions and JSON output all stay Pi's. On the leaderboard, Pi is
@@ -24,16 +24,17 @@ and the prompt.
 | More `cat`/`sed` reads and one tool call per model call: extra turns | pi's prompt steers reads to its read tool | The prompt asks for the read tool over whole sections, independent calls in one response, and long jobs, tests and builds in the background (nohup), so a command never waits out the timeout |
 | Multi-edit saves calls (pi and openclaw ≈1.6 edits per call) | `edits[]` | Kept, with a shorter schema and a prompt line asking for one call per file |
 | Silent or vague argument errors (qwen-code `read_file {"path"}` → `""`) | Rejects `file_path`, `cmd`, `old_string`, `timeoutSeconds` (ignored silently) | Accepts these aliases. A missing argument is reported with every parameter the tool takes |
-| Fixed overhead per call drives cost (pi 2.0k tokens vs 5.6–21.8k) | System prompt + tools ≈ 1,480 tokens (includes a Pi-documentation block) | ≈ 820 tokens |
+| Fixed overhead per call drives cost (pi 2.0k tokens vs 5.6–21.8k) | System prompt + tools ≈ 1,480 tokens (includes a Pi-documentation block) | The prompt stays Pi's: preamble, tool list, the guidelines of every loaded extension, docs, AGENTS.md, `<skills>`, cwd. oppi adds five note lines (≈140 tokens) as the `addendum` section. An earlier draft replaced the whole prompt to reach ≈820 tokens, but a returned `systemPrompt` drops every section, the skills list included, so oppi keeps Pi's |
 | Instructions that override the task (kimi-code's date reminder) | — | The prompt says to prefer the task's own facts (dates, versions, paths, data). No date injection, no web tools |
-| Persona chatter or questions to a user who isn't there | — | "No one will answer questions: work until the task is fully done, verify, then summarise." |
+| Persona chatter or questions to a user who isn't there | — | "No one will answer questions: work until the task is fully done, verify the result, then reply with a short summary." |
 | A run that ends on a failed or truncated request settles and waits for the user, ending the task mid-work | Settles after its retries (or after the one compact-and-retry on a length stop); no further continuation | At the `agent_before_settle` boundary, oppi asks for one more request when the last assistant message stopped with "error" or "length", with a custom message explaining what happened. The stop reason comes from `turn_end`, because Pi omits a failed attempt from the projection. Bounded per user turn (`OPPI_MAX_AUTO_CONTINUE`, default 3); an abort and a context overflow error are never continued |
 | A model in a loop runs the same tool call again and again: session 01a2baa0 ran the same three greps for 476 turns (2 h) until the user asked "are you in dead loop?" | No loop detection; the user has to stop it | A call whose arguments and result are already in the last 24 calls gave nothing new. When 4 calls in a row do that, the result carries a note; from 6, oppi sends a steering message that names the call and says it is a loop, then at each doubling. A new result breaks the run, so a repeat between progress is not a loop. A bash command with `sleep` in it is a poll: 8 and 16 (test: `loop_steer`) |
 | A reasoning model ends the turn on thinking only: no text and no tool call, so the run settles mid-work | Settles; the user has to type `/continue` | Same boundary: a `stop` with no text block and no tool call is continued with "Your last reply had no text and no tool call." (33 such stops in 30 days on this machine, 29 of them followed by a manual `/continue`) |
-| Tools the model doesn't have (codex `apply_patch`) | Prompt says "you may have access to other custom tools" | The prompt lists exactly the four tools |
+| Tools the model doesn't have (codex `apply_patch`) | Prompt says "you may have access to other custom tools" | Pi builds the tool list from the tools the session selected (the four, plus any extension tool); oppi adds no tools of its own |
 | Streamed tool updates can blow the sandbox's 64 MiB output cap (the leaderboard's oh-my-pi note) | `tool_execution_update` events on every output chunk | No streamed updates |
 
-Kept from Pi: reasoning replay (never dropped), sessions and compaction, the read tool's limits and its
+Kept from Pi: the prompt (preamble, tool list, extension guidelines, docs, AGENTS.md, skills, cwd),
+reasoning replay (never dropped), sessions and compaction, the read tool's limits and its
 text-only notice (`[Current model does not support images…]`), and the edit matching and errors.
 
 ## Use
@@ -53,7 +54,7 @@ pi install --local git:github.com/huggingface/oppy@v0.1.0   # this project only 
 pi install npm:@huggingface/oppi@0.1.0          # once published: npm publish --access public
 ```
 
-oppi replaces Pi's tools and system prompt, so a personal (global) `pi install` changes every Pi session;
+oppi replaces Pi's tools and adds notes to Pi's prompt, so a personal (global) `pi install` changes every Pi session;
 prefer `-e` or `--local`. Pi's own packages are `peerDependencies` (`"*"`): Pi provides them to extensions.
 
 Settings (environment): `OPPI_BASH_TIMEOUT` (seconds, default 300), `OPPI_MAX_OUTPUT_CHARS` (default 12000), `OPPI_EDIT_SNIPPET_CHARS` (default 800),
