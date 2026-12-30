@@ -26,9 +26,10 @@
  *   all    common argument aliases (file_path, cmd, old_string, ...) are accepted; anything else
  *          fails with Pi's validation error, which names the expected parameter.
  *   resume Pi settles a run when a request fails after its retries, when the output is cut off by
- *          the token limit, or when a reply has no text and no tool call; it then waits for the
- *          user, which ends a task mid-work. At the settle boundary oppi asks for one more request
- *          in those cases, bounded per user turn. A context overflow error is not continued.
+ *          the token limit, when a reply has no text and no tool call, or when the request after a
+ *          tool result never comes back (the projection then ends on a tool result); it then waits
+ *          for the user, which ends a task mid-work. At the settle boundary oppi asks for one more
+ *          request in those cases, bounded per user turn. A context overflow error is not continued.
  *   loop   a model can run the same tool call with the same result for hundreds of turns (session
  *          01a2baa0: 476 turns of the same three greps, 2 h, stopped by the user). The result
  *          carries a note from the 4th call in a row that gave no new information, and from the
@@ -958,23 +959,29 @@ export default function oppi(pi: ExtensionAPI) {
 	// which ends a task mid-work. At the settle boundary, ask for one more request when the run
 	// ended badly. The last assistant message says why: "error" for a failed request, "length" for a
 	// truncated one, and a normal "stop" with no text and no tool call for a turn that did no work
-	// (some reasoning models spend the turn on thinking and end without a reply or a tool call).
-	// A custom message keeps the context continuable (the failed or truncated assistant message
-	// alone cannot be continued from) and tells the model what happened. Bounded per user turn so a
-	// run that keeps failing cannot loop forever; an abort (the user pressed Escape) is never
-	// continued. A context overflow is not continued either: the context is still too long, so the
-	// next request fails the same way and only grows the context.
+	// (some reasoning models spend the turn on thinking and end without a reply or a tool call). A
+	// run can also end with no new assistant message at all: the projection then ends on a tool
+	// result, and the request after it never came back (session 01a2c59e: 3 minutes of silence after
+	// a tool result, then a manual /continue). A custom message keeps the context continuable (the
+	// failed or truncated assistant message alone cannot be continued from) and tells the model
+	// what happened. Bounded per user turn so a run that keeps failing cannot loop forever; an
+	// abort (the user pressed Escape) is never continued. A context overflow is not continued
+	// either: the context is still too long, so the next request fails the same way and only grows
+	// the context.
 	pi.on("agent_before_settle", (event: any) => {
 		if (event.outcome === "aborted" || autoContinues >= MAX_AUTO_CONTINUE) return;
 		let last: LastAssistant | undefined = lastAssistant;
+		const messages = event.context?.llmMessages ?? [];
 		if (!last) {
-			const messages = event.context?.llmMessages ?? [];
 			for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "assistant") { last = describe(messages[i]); break; }
 		}
 		const failed = event.outcome === "error" || last?.stopReason === "error";
 		const truncated = last?.stopReason === "length";
 		const silent = !failed && !truncated && last !== undefined && !last.hasText && !last.hasToolCall;
-		if (!failed && !truncated && !silent) return;
+		// No new assistant message since the last tool result: the request after it never came
+		// back, so turn_end never fired and `last` is still the turn that made the call.
+		const stalled = messages.length > 0 && messages[messages.length - 1].role === "toolResult";
+		if (!failed && !truncated && !silent && !stalled) return;
 		if (failed && isOverflowError(last?.errorMessage)) return;
 		autoContinues++;
 		const detail = last?.errorMessage ? ` (${String(last.errorMessage).slice(0, 200)})` : "";
@@ -982,7 +989,9 @@ export default function oppi(pi: ExtensionAPI) {
 			? `The previous model request failed${detail} and the automatic retries were exhausted.`
 			: truncated
 				? `The previous response was cut off by the output token limit.`
-				: `Your last reply had no text and no tool call.`;
+				: stalled
+					? `The run stopped after a tool result, with no reply. The next request never came back.`
+					: `Your last reply had no text and no tool call.`;
 		return {
 			continue: true,
 			entries: [
